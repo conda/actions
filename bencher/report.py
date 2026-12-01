@@ -151,7 +151,28 @@ def neutral(repository, run, title, message, informational=False, details_url=No
     )
 
 
-def threshold(test, minimum, maximum, upper):
+def report_metric(bmf_version):
+    if type(bmf_version) is not int or bmf_version not in (0, 1):
+        raise ValueError("Unsupported Bencher project BMF version")
+    return "mean" if bmf_version else "value"
+
+
+def project_metric(project, credentials):
+    result = subprocess.run(
+        ["bencher", "project", "view", project, *credentials],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise ValueError("Could not read Bencher project")
+    try:
+        return report_metric(json.loads(result.stdout)["bmf_version"])
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("Invalid Bencher project response") from None
+
+
+def threshold(test, minimum, maximum, upper, metric):
     return [
         "--threshold-measure",
         "latency",
@@ -163,7 +184,7 @@ def threshold(test, minimum, maximum, upper):
         str(maximum),
         "--threshold-upper-boundary",
         str(upper),
-    ]
+    ] + (["--threshold-metric", metric] if metric != "value" else [])
 
 
 def report_links(uploaded):
@@ -186,7 +207,7 @@ def report_links(uploaded):
         "branches": str(UUID(uploaded["branch"]["uuid"])),
         "heads": str(UUID(uploaded["branch"]["head"]["uuid"])),
         "testbeds": str(UUID(uploaded["testbed"]["uuid"])),
-        "metrics": "value",
+        "metrics": report_metric(uploaded.get("bmf_version", 0)),
         "report": report_id,
     }
     for field in ("start_time", "end_time"):
@@ -197,6 +218,7 @@ def report_links(uploaded):
     if query["end_time"] < query["start_time"]:
         raise ValueError("Bencher report times are reversed")
     # Bencher queries at most eight entries per dimension and 64 combinations.
+    # shortcut: split variant filters too if a chart exceeds 64 variant/measure lines.
     charts = [
         f"https://bencher.dev/perf/{project}?"
         + urlencode(
@@ -230,13 +252,14 @@ def upload(directory, run, project, policy, ci_id, bed, pr):
     key, token = os.environ.get("INPUT_API_KEY"), os.environ.get("INPUT_API_TOKEN")
     if bool(key) == bool(token):
         raise ValueError("Configure exactly one Bencher API key or API token")
+    credentials = ["--key" if key else "--token", key or token]
+    metric = project_metric(project, credentials)
     common = [
         "bencher",
         "run",
         "--project",
         project,
-        "--key" if key else "--token",
-        key or token,
+        *credentials,
         "--testbed",
         bed,
         "--adapter",
@@ -272,11 +295,11 @@ def upload(directory, run, project, policy, ci_id, bed, pr):
             "--start-point-reset",
         ]
         if policy == "percentage":
-            options += threshold("percentage", 1, 1, 0.25)
+            options += threshold("percentage", 1, 1, 0.25, metric)
             options += ["--ci-only-on-alert", "--ci-number", str(number)]
     else:
         branch = run["head_branch"]
-        options += threshold("t_test", 10, 64, 0.99)
+        options += threshold("t_test", 10, 64, 0.99, metric)
     if not pr or policy == "percentage":
         options += ["--err", "--github-actions", os.environ["GH_TOKEN"]]
         if ci_id:
@@ -345,6 +368,7 @@ def report(directory, run, repository, project, policy, ci_id):
         message = (
             "Historical alerts use a 99% t-test with 10 to 64 previous measurements."
         )
+    message += " Charts and alerts use the latency mean."
     ignored = sum(
         item["fullname"].endswith("_bencher_ignore") for item in head["benchmarks"]
     )

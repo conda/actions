@@ -37,7 +37,9 @@ The reporter must exist on the default branch before `workflow_run` can use it.
 Use concurrency grouped by producer repository and PR number or branch to cancel
 outdated reporters. The action also skips PR heads that no longer match GitHub.
 Python 3.10+ and GitHub CLI must be installed on the reporting runner.
-The action installs Bencher 0.6.12.
+The action installs Bencher 0.6.19. Create the Bencher project before using the
+action. The reporter reads its BMF version before uploading and stops if that
+lookup fails. It supports versions 0 and 1 without changing the project's version.
 
 ## Producer artifact
 
@@ -81,6 +83,14 @@ Charts for public projects open without signing in. Each chart selects the repor
 branch head, testbed, benchmarks, measures and time range. Larger reports have
 multiple chart links because Bencher accepts at most eight benchmarks and eight
 measures per chart. The separate report links require a Bencher sign-in.
+Bencher also returns at most 64 variant/measure lines per chart. Reports with
+larger parameter sets may require narrower filters in Bencher's Explore view.
+
+Charts and alerts use the pytest latency mean, stored as `value` at BMF version 0
+and `mean` at version 1. Version 1 also retains the median and spread as separate
+metrics, which can be selected in Bencher's charts. Choosing a median chart does
+not change the action's alert policy. The action does not set `--average` or
+`--fold`, which Bencher ignores at version 1.
 
 ## Alert policies
 

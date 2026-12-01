@@ -18,7 +18,7 @@ BASE = "b" * 40
 
 
 def uploaded_report(number):
-    # Fields consumed from Bencher 0.6.12's JsonReport, including nested iterations.
+    # Fields consumed from Bencher's JsonReport, including nested iterations.
     return {
         "uuid": str(UUID(int=number)),
         "project": {"slug": "canonical-project"},
@@ -87,6 +87,8 @@ def producer(tmp_path, monkeypatch):
     monkeypatch.setenv("INPUT_API_KEY", "bencher-test-key")
     monkeypatch.delenv("INPUT_API_TOKEN", raising=False)
     checks, commands = [], []
+    project_commands = []
+    project = {"bmf_version": 0}
     uploads = [uploaded_report(1), uploaded_report(2)]
 
     def github(endpoint, payload=None):
@@ -96,6 +98,11 @@ def producer(tmp_path, monkeypatch):
         return pr
 
     def execute(command, **kwargs):
+        if command[1:3] == ["project", "view"]:
+            assert kwargs["capture_output"] is True
+            assert kwargs["text"] is True
+            project_commands.append(command)
+            return SimpleNamespace(returncode=0, stdout=json.dumps(project))
         commands.append(command)
         result = uploads[0 if command[-1].endswith("baseline_results.json") else 1]
         return SimpleNamespace(returncode=0, stdout=json.dumps(result))
@@ -112,6 +119,8 @@ def producer(tmp_path, monkeypatch):
         checks=checks,
         commands=commands,
         uploads=uploads,
+        project=project,
+        project_commands=project_commands,
     )
 
 
@@ -292,6 +301,82 @@ def test_pr_links_use_uploaded_reports_and_exact_chart_filters(producer, policy)
         assert check["conclusion"] == "neutral"
 
 
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize(
+    "event,policy",
+    [
+        ("pull_request", "percentage"),
+        ("pull_request", "informational"),
+        ("push", "informational"),
+    ],
+)
+def test_project_version_selects_threshold_and_chart_metric(
+    producer, version, event, policy
+):
+    producer.project["bmf_version"] = version
+    producer.run["event"] = event
+    metric = "mean" if version else "value"
+    for uploaded in producer.uploads:
+        uploaded["bmf_version"] = version
+        uploaded["results"][0][0]["measures"][0]["metrics"] = [
+            {"name": metric, "value": 10.0}
+        ]
+    assert run_report(producer, policy) == 0
+    [view] = producer.project_commands
+    assert view == [
+        "bencher",
+        "project",
+        "view",
+        "project",
+        "--key",
+        "bencher-test-key",
+    ]
+    for command in producer.commands:
+        if version and "--threshold-test" in command:
+            assert command[command.index("--threshold-metric") + 1] == "mean"
+        else:
+            assert "--threshold-metric" not in command
+        assert "--average" not in command
+        assert "--fold" not in command
+        assert "--bmf-version" not in command
+    summary = (producer.directory / "summary").read_text()
+    charts = re.findall(r"https://bencher.dev/perf/[^)]+", summary)
+    assert charts
+    assert all(parse_qs(urlparse(url).query)["metrics"] == [metric] for url in charts)
+    assert "latency mean" in summary
+
+
+@pytest.mark.parametrize(
+    "status,stdout",
+    [
+        (1, "bencher-test-key"),
+        (0, "not JSON bencher-test-key"),
+        (0, "{}"),
+        (0, '{"bmf_version": 2}'),
+        (0, '{"bmf_version": true}'),
+    ],
+)
+def test_unknown_project_version_stops_before_upload(
+    producer, monkeypatch, capsys, status, stdout
+):
+    commands = []
+
+    def execute(command, **kwargs):
+        commands.append(command)
+        if command[1:3] == ["project", "view"]:
+            return SimpleNamespace(returncode=status, stdout=stdout)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(producer.uploads[0]))
+
+    monkeypatch.setattr(report.subprocess, "run", execute)
+    with pytest.raises(ValueError, match="Bencher project"):
+        run_report(producer)
+    assert len(commands) == 1
+    assert commands[0][1:3] == ["project", "view"]
+    assert not (producer.directory / "summary").exists()
+    captured = capsys.readouterr()
+    assert "bencher-test-key" not in captured.out + captured.err
+
+
 def test_push_links_include_every_benchmark_and_measure_within_chart_limits(producer):
     producer.run.update(event="push", head_branch="main")
     uploaded = producer.uploads[1]
@@ -343,7 +428,12 @@ def test_invalid_upload_response_never_claims_success_or_exposes_output(
     monkeypatch.setattr(
         report.subprocess,
         "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=stdout),
+        lambda command, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(producer.project)
+            if command[1:3] == ["project", "view"]
+            else stdout,
+        ),
     )
     with pytest.raises(ValueError, match="Bencher report"):
         run_report(producer, "informational")
@@ -358,6 +448,8 @@ def test_failed_head_keeps_base_links_without_claiming_head_uploaded(
     def execute(command, **kwargs):
         assert kwargs["capture_output"] is True
         assert kwargs["text"] is True
+        if command[1:3] == ["project", "view"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(producer.project))
         if command[-1].endswith("baseline_results.json"):
             return SimpleNamespace(returncode=0, stdout=json.dumps(producer.uploads[0]))
         return SimpleNamespace(returncode=1, stdout="bencher-test-key")
@@ -374,6 +466,8 @@ def test_failed_head_keeps_base_links_without_claiming_head_uploaded(
 
 def test_alert_exit_status_keeps_the_uploaded_head_links(producer, monkeypatch):
     def execute(command, **kwargs):
+        if command[1:3] == ["project", "view"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(producer.project))
         baseline = command[-1].endswith("baseline_results.json")
         return SimpleNamespace(
             returncode=0 if baseline else 1,
@@ -424,6 +518,8 @@ def test_failed_baseline_does_not_upload_head_or_claim_success(producer, monkeyp
     calls = []
 
     def fail(command, **kwargs):
+        if command[1:3] == ["project", "view"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(producer.project))
         calls.append(command)
         return SimpleNamespace(returncode=1, stdout="")
 
@@ -440,6 +536,7 @@ def test_legacy_token(producer, monkeypatch):
     assert run_report(producer) == 0
     assert "--token" in producer.commands[0]
     assert "--key" not in producer.commands[0]
+    assert producer.project_commands[0][-2:] == ["--token", "legacy-test-token"]
 
 
 def test_bundle_never_extracts_untrusted_paths(tmp_path):
