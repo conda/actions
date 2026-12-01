@@ -37,9 +37,10 @@ The reporter must exist on the default branch before `workflow_run` can use it.
 Use concurrency grouped by producer repository and PR number or branch to cancel
 outdated reporters. The action also skips PR heads that no longer match GitHub.
 Python 3.10+ and GitHub CLI must be installed on the reporting runner.
-The action installs Bencher 0.6.19. Create the Bencher project before using the
-action. The reporter reads its BMF version before uploading and stops if that
-lookup fails. It supports versions 0 and 1 without changing the project's version.
+The action uses the official setup action's default CLI version for Bencher Cloud.
+Create the Bencher project before using the action. The reporter reads its BMF
+version before uploading and stops if that lookup fails. It supports versions
+0 and 1 without changing the project's version.
 
 ## Producer artifact
 
