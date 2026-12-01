@@ -92,9 +92,17 @@ def run_report(producer, policy="percentage"):
     )
 
 
-def test_paired_upload_uses_event_base_without_rewriting_results(producer):
+@pytest.mark.parametrize("runner", ["ubuntu-24.04", "ubuntu-26.04"])
+def test_paired_upload_uses_event_base_without_rewriting_results(producer, runner):
+    metadata = producer.data["runner_metadata.json"]
+    metadata["runner"] = runner
+    (producer.directory / "runner_metadata.json").write_text(json.dumps(metadata))
     assert run_report(producer) == 0
     baseline, head = producer.commands
+    for command in (baseline, head):
+        assert command[command.index("--testbed") + 1] == (
+            f"{runner}-x86_64-py3.12-AMD-EPYC-9V45"
+        )
     assert baseline[baseline.index("--hash") + 1] == BASE
     branch = baseline[baseline.index("--branch") + 1]
     assert branch == "pr-42-base-123-2"
@@ -182,10 +190,22 @@ def test_wrong_revisions_or_runner_are_rejected(producer, filename, field):
     assert not producer.commands
 
 
-def test_testbed_uses_producer_and_ignores_variable_frequency(producer):
+@pytest.mark.parametrize("runner", ["ubuntu-latest", "ubuntu-22.04", "ubuntu-28.04"])
+def test_unpinned_or_unsupported_runner_is_rejected(producer, runner):
     metadata = producer.data["runner_metadata.json"]
+    metadata["runner"] = runner
+    (producer.directory / "runner_metadata.json").write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="Unexpected benchmark runner image"):
+        run_report(producer)
+    assert not producer.commands
+
+
+@pytest.mark.parametrize("runner", ["ubuntu-24.04", "ubuntu-26.04"])
+def test_testbed_uses_producer_and_ignores_variable_frequency(producer, runner):
+    metadata = producer.data["runner_metadata.json"]
+    metadata["runner"] = runner
     bed = report.testbed(producer.head, metadata, HEAD)
-    assert bed == "ubuntu-24.04-x86_64-py3.12-AMD-EPYC-9V45"
+    assert bed == f"{runner}-x86_64-py3.12-AMD-EPYC-9V45"
     producer.base["machine_info"]["cpu"]["hz_actual_friendly"] = "3 GHz"
     assert report.comparison_reason(producer.head, producer.base, BASE) is None
     producer.head["machine_info"]["cpu"]["brand_raw"] = "Very long CPU " * 20
@@ -217,6 +237,25 @@ def test_historical_upload_keeps_history_and_t_test(producer):
     assert command[command.index("--threshold-min-sample-size") + 1] == "10"
     assert "--err" in command
     assert not producer.checks
+
+
+def test_os_upgrade_starts_a_separate_history(producer):
+    producer.run.update(event="push", head_branch="main")
+    assert run_report(producer) == 0
+    metadata = producer.data["runner_metadata.json"]
+    metadata["runner"] = "ubuntu-26.04"
+    (producer.directory / "runner_metadata.json").write_text(json.dumps(metadata))
+    assert run_report(producer) == 0
+
+    previous, upgraded = producer.commands
+    assert previous[previous.index("--branch") + 1] == "main"
+    assert upgraded[upgraded.index("--branch") + 1] == "main"
+    assert previous[previous.index("--testbed") + 1] == (
+        "ubuntu-24.04-x86_64-py3.12-AMD-EPYC-9V45"
+    )
+    assert upgraded[upgraded.index("--testbed") + 1] == (
+        "ubuntu-26.04-x86_64-py3.12-AMD-EPYC-9V45"
+    )
 
 
 def test_failed_baseline_does_not_upload_head_or_claim_success(producer, monkeypatch):

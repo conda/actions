@@ -96,7 +96,7 @@ def pull_request(directory, run, repository):
 def testbed(head, metadata, sha):
     if head["commit_info"]["id"] != sha or metadata["harness_sha"] != sha:
         raise ValueError("Benchmark revision or harness does not match the workflow")
-    if metadata["runner"] != "ubuntu-24.04":
+    if metadata["runner"] not in {"ubuntu-24.04", "ubuntu-26.04"}:
         raise ValueError("Unexpected benchmark runner image")
     machine = head["machine_info"]
     python = ".".join(machine["python_version"].split(".")[:2])
