@@ -3,15 +3,41 @@ from __future__ import annotations
 import copy
 import io
 import json
+import re
 import subprocess
 import zipfile
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+from uuid import UUID
 
 import pytest
 import report
 
 HEAD = "a" * 40
 BASE = "b" * 40
+
+
+def uploaded_report(number):
+    # Fields consumed from Bencher 0.6.12's JsonReport, including nested iterations.
+    return {
+        "uuid": str(UUID(int=number)),
+        "project": {"slug": "canonical-project"},
+        "branch": {
+            "uuid": str(UUID(int=number + 10)),
+            "head": {"uuid": str(UUID(int=number + 20))},
+        },
+        "testbed": {"uuid": str(UUID(int=30))},
+        "start_time": "2026-12-01T10:00:00Z",
+        "end_time": "2026-12-01T10:00:00Z",
+        "results": [
+            [
+                {
+                    "benchmark": {"uuid": str(UUID(int=40))},
+                    "measures": [{"measure": {"uuid": str(UUID(int=50))}}],
+                }
+            ]
+        ],
+    }
 
 
 @pytest.fixture
@@ -61,6 +87,7 @@ def producer(tmp_path, monkeypatch):
     monkeypatch.setenv("INPUT_API_KEY", "bencher-test-key")
     monkeypatch.delenv("INPUT_API_TOKEN", raising=False)
     checks, commands = [], []
+    uploads = [uploaded_report(1), uploaded_report(2)]
 
     def github(endpoint, payload=None):
         if payload:
@@ -70,7 +97,8 @@ def producer(tmp_path, monkeypatch):
 
     def execute(command, **kwargs):
         commands.append(command)
-        return SimpleNamespace(returncode=0)
+        result = uploads[0 if command[-1].endswith("baseline_results.json") else 1]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result))
 
     monkeypatch.setattr(report, "github", github)
     monkeypatch.setattr(report.subprocess, "run", execute)
@@ -83,6 +111,7 @@ def producer(tmp_path, monkeypatch):
         data=data,
         checks=checks,
         commands=commands,
+        uploads=uploads,
     )
 
 
@@ -227,6 +256,139 @@ def test_informational_upload_does_not_gate_or_inherit_thresholds(producer):
     assert "No regression gate" in producer.checks[0]["output"]["summary"]
 
 
+@pytest.mark.parametrize("policy", ["percentage", "informational"])
+def test_pr_links_use_uploaded_reports_and_exact_chart_filters(producer, policy):
+    assert run_report(producer, policy) == 0
+    summary = (producer.directory / "summary").read_text()
+    charts = re.findall(r"https://bencher.dev/perf/[^)]+", summary)
+    assert len(charts) == 2
+    for uploaded, url in zip(producer.uploads, charts):
+        assert urlparse(url).path == "/perf/canonical-project"
+        assert parse_qs(urlparse(url).query) == {
+            "branches": [uploaded["branch"]["uuid"]],
+            "heads": [uploaded["branch"]["head"]["uuid"]],
+            "testbeds": [uploaded["testbed"]["uuid"]],
+            "benchmarks": [str(UUID(int=40))],
+            "measures": [str(UUID(int=50))],
+            "metrics": ["value"],
+            "start_time": ["1796119200000"],
+            "end_time": ["1796119200000"],
+            "report": [uploaded["uuid"]],
+        }
+        assert (
+            "https://bencher.dev/console/projects/canonical-project/reports/"
+            + uploaded["uuid"]
+        ) in summary
+    assert "Base" in summary
+    assert "PR head" in summary
+    assert "sign-in required" in summary
+    for command in producer.commands:
+        assert command[command.index("--format") + 1] == "json"
+        assert "--quiet" in command
+    if policy == "informational":
+        [check] = producer.checks
+        assert check["details_url"] == charts[1]
+        assert check["output"]["summary"] == summary.strip()
+        assert check["conclusion"] == "neutral"
+
+
+def test_push_links_include_every_benchmark_and_measure_within_chart_limits(producer):
+    producer.run.update(event="push", head_branch="main")
+    uploaded = producer.uploads[1]
+    uploaded["results"] = [
+        [
+            {
+                "benchmark": {"uuid": str(UUID(int=100 + benchmark))},
+                "measures": [
+                    {"measure": {"uuid": str(UUID(int=200 + measure))}}
+                    for measure in range(9)
+                ],
+            }
+            for benchmark in range(9)
+        ]
+    ]
+    uploaded["results"] *= 2
+    assert run_report(producer) == 0
+    summary = (producer.directory / "summary").read_text()
+    charts = re.findall(r"https://bencher.dev/perf/[^)]+", summary)
+    assert len(charts) == 4
+    pairs = set()
+    for url in charts:
+        query = parse_qs(urlparse(url).query)
+        benchmarks = query["benchmarks"][0].split(",")
+        measures = query["measures"][0].split(",")
+        assert 1 <= len(benchmarks) <= 8
+        assert 1 <= len(measures) <= 8
+        pairs.update(
+            (benchmark, measure) for benchmark in benchmarks for measure in measures
+        )
+        assert query["report"] == [uploaded["uuid"]]
+    assert len(pairs) == 81
+    assert producer.uploads[0]["uuid"] not in summary
+    assert "PR head" not in summary
+    assert not producer.checks
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "not JSON bencher-test-key",
+        "{}",
+        json.dumps({**uploaded_report(1), "results": None}),
+    ],
+)
+def test_invalid_upload_response_never_claims_success_or_exposes_output(
+    producer, monkeypatch, capsys, stdout
+):
+    monkeypatch.setattr(
+        report.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=stdout),
+    )
+    with pytest.raises(ValueError, match="Bencher report"):
+        run_report(producer, "informational")
+    assert not producer.checks
+    assert not (producer.directory / "summary").exists()
+    assert "bencher-test-key" not in capsys.readouterr().out
+
+
+def test_failed_head_keeps_base_links_without_claiming_head_uploaded(
+    producer, monkeypatch
+):
+    def execute(command, **kwargs):
+        assert kwargs["capture_output"] is True
+        assert kwargs["text"] is True
+        if command[-1].endswith("baseline_results.json"):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(producer.uploads[0]))
+        return SimpleNamespace(returncode=1, stdout="bencher-test-key")
+
+    monkeypatch.setattr(report.subprocess, "run", execute)
+    assert run_report(producer, "informational") == 1
+    summary = (producer.directory / "summary").read_text()
+    assert producer.uploads[0]["uuid"] in summary
+    assert producer.uploads[1]["uuid"] not in summary
+    assert "bencher-test-key" not in summary
+    assert producer.checks[0]["details_url"] == producer.run["html_url"]
+    assert producer.checks[0]["conclusion"] == "neutral"
+
+
+def test_alert_exit_status_keeps_the_uploaded_head_links(producer, monkeypatch):
+    def execute(command, **kwargs):
+        baseline = command[-1].endswith("baseline_results.json")
+        return SimpleNamespace(
+            returncode=0 if baseline else 1,
+            stdout=json.dumps(producer.uploads[0 if baseline else 1]),
+        )
+
+    monkeypatch.setattr(report.subprocess, "run", execute)
+    assert run_report(producer) == 1
+    summary = (producer.directory / "summary").read_text()
+    for uploaded in producer.uploads:
+        assert uploaded["uuid"] in summary
+    assert "Bencher did not complete successfully" in summary
+    assert not producer.checks
+
+
 def test_historical_upload_keeps_history_and_t_test(producer):
     producer.run.update(event="push", head_branch="main")
     assert run_report(producer, "informational") == 0
@@ -263,7 +425,7 @@ def test_failed_baseline_does_not_upload_head_or_claim_success(producer, monkeyp
 
     def fail(command, **kwargs):
         calls.append(command)
-        return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=1, stdout="")
 
     monkeypatch.setattr(report.subprocess, "run", fail)
     assert run_report(producer, "informational") == 1

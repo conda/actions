@@ -70,6 +70,18 @@ The reporting runner does not determine the testbed and may use `ubuntu-latest`
 because it does not measure benchmarks. Image patch versions remain diagnostics
 so routine image releases do not discard historical comparisons.
 
+## Viewing results
+
+The reporting workflow summary links to charts and the exact Bencher report for
+each uploaded revision. PRs include both the measured base and head. The neutral
+informational check links directly to the first head chart and includes all links
+in its summary.
+
+Charts for public projects open without signing in. Each chart selects the report's
+branch head, testbed, benchmarks, measures and time range. Larger reports have
+multiple chart links because Bencher accepts at most eight benchmarks and eight
+measures per chart. The separate report links require a Bencher sign-in.
+
 ## Alert policies
 
 `pr-policy: percentage` compares each PR with a separate baseline branch for that
