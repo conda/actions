@@ -57,6 +57,17 @@ user/repo:
     remove: true
 ```
 
+## Template Filters
+
+Templates have access to the [Jinja filters](https://jinja.palletsprojects.com/en/stable/templates/#builtin-filters) plus `dedent` (the standard library's [`textwrap.dedent`](https://docs.python.org/3/library/textwrap.html#textwrap.dedent)), which removes the indentation common to every line:
+
+```jinja
+[% set fragment %][% include 'fragment.yml' ignore missing %][% endset -%]
+[[ fragment | dedent | indent(2, first=true) if fragment else '' ]]
+```
+
+This lets a fragment be written as standalone YAML and still be indented for its destination.
+
 ## Missing Sources
 
 A `src` that no longer exists upstream is treated as if it had `remove: true`: the

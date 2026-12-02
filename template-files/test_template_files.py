@@ -260,6 +260,13 @@ def test_AuditEnvironment() -> None:
         assert variables["missing"] == missing
 
 
+def test_AuditEnvironment_dedent() -> None:
+    environment = AuditEnvironment()
+    template = environment.from_string("{{ value | dedent }}")
+    assert template.render(value="  first\n    second\n") == "first\n  second\n"
+    assert template.render(value="") == ""
+
+
 def test_validate_file(tmp_path: Path) -> None:
     # directory
     with pytest.raises(ArgumentTypeError, match=r"not a valid file"):

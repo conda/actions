@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from enum import Enum
 from functools import cache
 from pathlib import Path
+from textwrap import dedent
 from typing import TYPE_CHECKING
 
 import yamlrocks
@@ -210,6 +211,7 @@ class AuditEnvironment(Environment):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self.filters["dedent"] = dedent
         self.stubs = defaultdict(lambda: defaultdict(int))
         self.variables = defaultdict(dict)
         self.cache = AuditStubs(self, self.cache)
