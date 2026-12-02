@@ -116,7 +116,7 @@ runs:
         conda update --yes --quiet conda
         conda remove --force anaconda-auth
         if [[ "${INPUT_BUILD_TOOL}" == "rattler-build" ]]; then
-          conda install --yes --quiet rattler-build anaconda-client conda-index
+          conda install --yes --quiet --channel conda-forge rattler-build anaconda-client conda-index
           # rattler-build recipes may use git sources
           conda install --yes --quiet git
         else

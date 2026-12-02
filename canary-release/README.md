@@ -41,8 +41,9 @@ Notes for `rattler-build`:
   `subdir`, `--target-platform {subdir}` is passed.
 - Packages are built in the `.conda` format.
 - rattler-build uses conda-forge by default, unlike `conda-build` which uses the
-  channels configured in conda. Add channels via `rattler-build-arguments`,
-  e.g. `-c my-channel`.
+  channels configured in conda. Explicit channels in `rattler-build-arguments`
+  replace that default. To use a custom channel together with conda-forge, pass
+  `-c my-channel -c conda-forge`.
 
 ```yaml
 - uses: conda/actions/canary-release@main # Pin to a reviewed commit in production.
