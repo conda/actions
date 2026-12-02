@@ -27,6 +27,23 @@ Python version or select conda-forge automatically. For example, the ARM64
 smoke recipe requires Python 3.14, and its workflow passes
 `conda-build-arguments: --override-channels -c conda-forge`.
 
+## Testing after building
+
+Set `test-after-build: 'true'` when runtime dependencies require the package
+being built. For example, conda's bundled plugins depend on conda, so checking
+test dependencies before building the first conda package for a new Python
+version can fail.
+
+This mode builds all variants with `--no-test --no-anaconda-upload`, then runs
+`conda build --test` on the generated packages before uploading any of them.
+The test environment can use the newly built package to satisfy dependencies.
+A failed build or package test stops the action before upload, and package
+tests still run when `upload: 'false'`.
+
+Use this mode only for single-output recipes without `test/downstreams`.
+It tests every built variant of `package-name`. The default is `'false'`,
+which keeps conda-build's usual build and test sequence.
+
 ## GitHub Action Usage
 
 The `upload` input defaults to `'true'` on every platform. Set it to `'false'`
@@ -93,6 +110,8 @@ jobs:
           conda-build-path: recipe
           # extra conda-build arguments (default: empty)
           conda-build-arguments: ${{ matrix.conda-build-arguments || '' }}
+          # build all variants before testing the generated packages (default: 'false')
+          test-after-build: 'false'
           # publish packages after building and testing (default: 'true')
           upload: 'true'
 

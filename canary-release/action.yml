@@ -42,6 +42,10 @@ inputs:
     description: The path to the conda recipe passed to conda-build.
     required: false
     default: recipe
+  test-after-build:
+    description: Build packages before testing them. Only for single-output recipes without downstream tests.
+    required: false
+    default: 'false'
   upload:
     description: "Whether to upload to the target channel or not. Must be a boolean string: 'true' or 'false'."
     # Value can also be 'dry-run', which behaves like 'true' but doesn't really upload anything. Used internally in testing.
@@ -114,6 +118,7 @@ runs:
         BINSTAR_API_TOKEN: ${{ inputs.anaconda-org-token }}
         INPUT_BUILD_ARGS: ${{ inputs.conda-build-arguments }}
         INPUT_BUILD_PATH: ${{ inputs.conda-build-path }}
+        INPUT_TEST_AFTER_BUILD: ${{ inputs.test-after-build }}
         INPUT_SUBDIR: ${{ inputs.subdir }}
         INPUT_PACKAGE_NAME: ${{ inputs.package-name }}
         INPUT_UPLOAD: ${{ inputs.upload }}
@@ -159,8 +164,12 @@ runs:
         echo "::endgroup::"
 
         echo "::group::Building package"
+        BUILD_ARGS=("${INPUT_BUILD_PATH}")
+        if [[ "${INPUT_TEST_AFTER_BUILD}" == "true" ]]; then
+          BUILD_ARGS=(--no-test --no-anaconda-upload "${BUILD_ARGS[@]}")
+        fi
         # Keep build args unquoted so callers can pass multiple arguments.
-        conda build --croot=./pkgs "${BUILD_CONFIG_ARGS[@]}" ${INPUT_BUILD_ARGS} "${INPUT_BUILD_PATH}"
+        conda build --croot=./pkgs "${BUILD_CONFIG_ARGS[@]}" ${INPUT_BUILD_ARGS} "${BUILD_ARGS[@]}"
         echo "::endgroup::"
 
         echo "::group::Find packages"
@@ -178,6 +187,11 @@ runs:
           exit 1
         fi
         echo "::endgroup::"
+        if [[ "${INPUT_TEST_AFTER_BUILD}" == "true" ]]; then
+          echo "::group::Testing packages"
+          conda build --test --croot=./pkgs "${BUILD_CONFIG_ARGS[@]}" ${INPUT_BUILD_ARGS} "${PACKAGES[@]}"
+          echo "::endgroup::"
+        fi
         if [[ "${INPUT_UPLOAD}" == "true" || "${INPUT_UPLOAD}" == "dry-run" ]]; then
           echo "::group::Uploading package"
           uploaded=no
