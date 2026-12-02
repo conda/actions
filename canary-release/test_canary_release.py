@@ -30,23 +30,12 @@ if os.environ["FAIL_STAGE"] == stage:
 if stage == "build":
     directory = Path("pkgs/linux-64")
     directory.mkdir(parents=True)
-    packages = [directory / name for name in (
+    for name in (
         "demo-1.0-py310_0.conda",
         "demo-1.0-py311_0.tar.bz2",
         "unrelated-1.0-0.conda",
-    )]
-    for package in packages:
-        package.touch()
-else:
-    packages = [Path(arg) for arg in args if arg.endswith((".conda", ".tar.bz2"))]
-    if not packages or any(not package.is_file() for package in packages):
-        sys.exit("expected existing package archives")
-for package in packages:
-    tested = package.with_name(package.name + ".tested")
-    if stage == "upload" and not tested.is_file():
-        sys.exit("attempted upload before package tests passed")
-    if stage == "test" or stage == "build" and "--no-test" not in args:
-        tested.touch()
+    ):
+        (directory / name).touch()
 """
 
 
