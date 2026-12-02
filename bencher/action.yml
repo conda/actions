@@ -58,9 +58,7 @@ runs:
 
     - name: Install Bencher
       if: steps.check.outputs.skip != 'true'
-      uses: bencherdev/bencher@8d75325c3bc59403a2186a056b472c4f49d42838 # v0.6.12
-      with:
-        version: 0.6.12
+      uses: bencherdev/bencher@c1af422ce465c0caec8070ec00e1966ba24c0ef1 # v0.6.19
     - name: Report benchmarks
       if: steps.check.outputs.skip != 'true'
       shell: bash

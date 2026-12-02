@@ -10,7 +10,10 @@ import re
 import subprocess
 import tempfile
 import zipfile
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, urlencode
+from uuid import UUID
 
 FILES = {
     "benchmark_results.json",
@@ -132,7 +135,7 @@ def summarize(message):
         print(message, file=summary)
 
 
-def neutral(repository, run, title, message, informational=False):
+def neutral(repository, run, title, message, informational=False, details_url=None):
     github(
         f"repos/{repository}/check-runs",
         {
@@ -142,13 +145,34 @@ def neutral(repository, run, title, message, informational=False):
             "head_sha": run["head_sha"],
             "status": "completed",
             "conclusion": "neutral",
-            "details_url": run["html_url"],
+            "details_url": details_url or run["html_url"],
             "output": {"title": title, "summary": message},
         },
     )
 
 
-def threshold(test, minimum, maximum, upper):
+def report_metric(bmf_version):
+    if type(bmf_version) is not int or bmf_version not in (0, 1):
+        raise ValueError("Unsupported Bencher project BMF version")
+    return "mean" if bmf_version else "value"
+
+
+def project_metric(project, credentials):
+    result = subprocess.run(
+        ["bencher", "project", "view", project, *credentials],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise ValueError("Could not read Bencher project")
+    try:
+        return report_metric(json.loads(result.stdout)["bmf_version"])
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("Invalid Bencher project response") from None
+
+
+def threshold(test, minimum, maximum, upper, metric):
     return [
         "--threshold-measure",
         "latency",
@@ -160,31 +184,97 @@ def threshold(test, minimum, maximum, upper):
         str(maximum),
         "--threshold-upper-boundary",
         str(upper),
+    ] + (["--threshold-metric", metric] if metric != "value" else [])
+
+
+def report_links(uploaded):
+    project = quote(uploaded["project"]["slug"], safe="")
+    report_id = str(UUID(uploaded["uuid"]))
+    results = [result for iteration in uploaded["results"] for result in iteration]
+    benchmarks = list(
+        dict.fromkeys(str(UUID(result["benchmark"]["uuid"])) for result in results)
+    )
+    measures = list(
+        dict.fromkeys(
+            str(UUID(measure["measure"]["uuid"]))
+            for result in results
+            for measure in result["measures"]
+        )
+    )
+    if not project or not benchmarks or not measures:
+        raise ValueError("Bencher report has no chart data")
+    query = {
+        "branches": str(UUID(uploaded["branch"]["uuid"])),
+        "heads": str(UUID(uploaded["branch"]["head"]["uuid"])),
+        "testbeds": str(UUID(uploaded["testbed"]["uuid"])),
+        "metrics": report_metric(uploaded.get("bmf_version", 0)),
+        "report": report_id,
+    }
+    for field in ("start_time", "end_time"):
+        instant = datetime.fromisoformat(uploaded[field].replace("Z", "+00:00"))
+        if instant.tzinfo is None:
+            raise ValueError("Bencher report time has no timezone")
+        query[field] = int(instant.timestamp() * 1000)
+    if query["end_time"] < query["start_time"]:
+        raise ValueError("Bencher report times are reversed")
+    # Bencher queries at most eight entries per dimension and 64 combinations.
+    # shortcut: split variant filters too if a chart exceeds 64 variant/measure lines.
+    charts = [
+        f"https://bencher.dev/perf/{project}?"
+        + urlencode(
+            {
+                **query,
+                "benchmarks": ",".join(benchmarks[b : b + 8]),
+                "measures": ",".join(measures[m : m + 8]),
+            }
+        )
+        for b in range(0, len(benchmarks), 8)
+        for m in range(0, len(measures), 8)
     ]
+    return f"https://bencher.dev/console/projects/{project}/reports/{report_id}", charts
+
+
+def run_bencher(command):
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    try:
+        links = report_links(json.loads(result.stdout))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        if not result.returncode:
+            raise ValueError("Invalid Bencher report response") from None
+        links = None
+    if result.returncode:
+        # Captured output can contain credentials. Never copy it into logs or checks.
+        print(f"::error::Bencher command exited with code {result.returncode}.")
+    return result.returncode, links
 
 
 def upload(directory, run, project, policy, ci_id, bed, pr):
     key, token = os.environ.get("INPUT_API_KEY"), os.environ.get("INPUT_API_TOKEN")
     if bool(key) == bool(token):
         raise ValueError("Configure exactly one Bencher API key or API token")
+    credentials = ["--key" if key else "--token", key or token]
+    metric = project_metric(project, credentials)
     common = [
         "bencher",
         "run",
         "--project",
         project,
-        "--key" if key else "--token",
-        key or token,
+        *credentials,
         "--testbed",
         bed,
         "--adapter",
         "python_pytest",
+        "--format",
+        "json",
+        "--quiet",
     ]
+    reports = {}
     options = ["--thresholds-reset"]
     if pr:
         number, base_sha = pr
         branch = f"pr-{number}"
         baseline = f"{branch}-base-{run['id']}-{run['run_attempt']}"
-        result = subprocess.run(
+        result, reports["Base"] = run_bencher(
             common
             + [
                 "--branch",
@@ -194,10 +284,9 @@ def upload(directory, run, project, policy, ci_id, bed, pr):
                 "--file",
                 str(directory / "baseline_results.json"),
             ],
-            check=False,
         )
-        if result.returncode:
-            return result.returncode
+        if result:
+            return result, reports
         options += [
             "--start-point",
             baseline,
@@ -206,16 +295,16 @@ def upload(directory, run, project, policy, ci_id, bed, pr):
             "--start-point-reset",
         ]
         if policy == "percentage":
-            options += threshold("percentage", 1, 1, 0.25)
+            options += threshold("percentage", 1, 1, 0.25, metric)
             options += ["--ci-only-on-alert", "--ci-number", str(number)]
     else:
         branch = run["head_branch"]
-        options += threshold("t_test", 10, 64, 0.99)
+        options += threshold("t_test", 10, 64, 0.99, metric)
     if not pr or policy == "percentage":
         options += ["--err", "--github-actions", os.environ["GH_TOKEN"]]
         if ci_id:
             options += ["--ci-id", ci_id]
-    return subprocess.run(
+    result, reports["PR head" if pr else "Head"] = run_bencher(
         common
         + [
             "--branch",
@@ -226,8 +315,8 @@ def upload(directory, run, project, policy, ci_id, bed, pr):
             "--file",
             str(directory / "benchmark_results.json"),
         ],
-        check=False,
-    ).returncode
+    )
+    return result, reports
 
 
 def report(directory, run, repository, project, policy, ci_id):
@@ -260,7 +349,7 @@ def report(directory, run, repository, project, policy, ci_id):
         if pr:
             neutral(repository, run, "PR comparison is unavailable", message)
         return 0
-    result = upload(directory, run, project, policy, ci_id, bed, pr)
+    result, reports = upload(directory, run, project, policy, ci_id, bed, pr)
     # Bencher overwrites the step summary, so explain the policy after uploading.
     if pr:
         message = (
@@ -279,6 +368,7 @@ def report(directory, run, repository, project, policy, ci_id):
         message = (
             "Historical alerts use a 99% t-test with 10 to 64 previous measurements."
         )
+    message += " Charts and alerts use the latency mean."
     ignored = sum(
         item["fullname"].endswith("_bencher_ignore") for item in head["benchmarks"]
     )
@@ -288,15 +378,30 @@ def report(directory, run, repository, project, policy, ci_id):
         )
     if result:
         message += " Bencher did not complete successfully. See the reporting log."
-    message += (
-        f" [Bencher reports](https://bencher.dev/console/projects/{project}/reports)."
-    )
+    for label, links in reports.items():
+        if links:
+            report_url, charts = links
+            chart_links = ", ".join(
+                f"[chart {number}]({url})" for number, url in enumerate(charts, 1)
+            )
+            message += (
+                f"\n\n- {label}: {chart_links}, "
+                f"[report (sign-in required)]({report_url})"
+            )
     summarize(message)
     if pr and policy == "informational":
         title = (
             "Measurement upload failed" if result else "Informational PR measurements"
         )
-        neutral(repository, run, title, message, informational=True)
+        head_links = reports.get("PR head")
+        neutral(
+            repository,
+            run,
+            title,
+            message,
+            informational=True,
+            details_url=head_links[1][0] if head_links else None,
+        )
     return result
 
 
