@@ -272,6 +272,10 @@ jobs:
             anaconda-org-label: tests
           - name: anaconda.org (no label)
             anaconda-org-channel: conda-canary
+          - name: Deferred package tests
+            anaconda-org-channel: conda-canary
+            anaconda-org-label: tests
+            test-after-build: 'true'
           - name: GH Releases
             github-releases-repository: conda/actions
             github-releases-channel-name: tests
@@ -304,6 +308,7 @@ jobs:
           base-architecture: ${{ matrix.subdir == 'win-arm64' && 'x64' || '' }}
           conda-build-path: ${{ matrix.conda-build-path || './canary-release/test-recipe/' }}
           conda-build-arguments: ${{ matrix.conda-build-arguments || '' }}
+          test-after-build: ${{ matrix.test-after-build || 'false' }}
           upload: dry-run
           anaconda-org-channel: ${{ matrix.anaconda-org-channel }}
           anaconda-org-label: ${{ matrix.anaconda-org-label }}

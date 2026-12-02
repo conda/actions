@@ -5,3 +5,8 @@ package:
 build:
   number: 0
   noarch: generic
+
+test:
+  commands:
+    - test -f "${PREFIX}/conda-meta/conda-build-test-1-0.json"  # [unix]
+    - if not exist "%PREFIX%\conda-meta\conda-build-test-1-0.json" exit 1  # [win]
