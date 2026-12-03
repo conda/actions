@@ -458,6 +458,102 @@ def test_template_file(tmp_path: Path, capsys: CaptureFixture) -> None:
     assert stderr
 
 
+@pytest.mark.parametrize("test_after_build", [False, True])
+@pytest.mark.parametrize("conda_build_arguments", ["", "-c conda-canary/label/dev"])
+def test_template_file_removes_conditional_markers(
+    tmp_path: Path, test_after_build: bool, conda_build_arguments: str
+) -> None:
+    (tmp_path / "template.yml").write_text(
+        "with:\n"
+        "  # Keep this comment.\n"
+        "  # template-files-if [%- if test_after_build %]\n"
+        "  test-after-build: 'true'\n"
+        "  # template-files-endif [%- endif %]\n"
+        "  # template-files-if [%- if conda_build_arguments %]\n"
+        "  conda-build-arguments: [[ conda_build_arguments ]]\n"
+        "  # template-files-endif [%- endif %]\n"
+        "  upload: dry-run\n"
+    )
+    environment = AuditEnvironment(
+        block_start_string="[%",
+        block_end_string="%]",
+        variable_start_string="[[",
+        variable_end_string="]]",
+        keep_trailing_newline=True,
+    )
+    repository = LocalRepository(tmp_path)
+    dst = tmp_path / "out.yml"
+
+    assert template_file(
+        environment,
+        repository,
+        repository,
+        "template.yml",
+        dst,
+        {
+            "test_after_build": test_after_build,
+            "conda_build_arguments": conda_build_arguments,
+        },
+    ) == (0, False)
+
+    expected = "with:\n  # Keep this comment.\n"
+    if test_after_build:
+        expected += "  test-after-build: 'true'\n"
+    if conda_build_arguments:
+        expected += "  conda-build-arguments: -c conda-canary/label/dev\n"
+    expected += "  upload: dry-run\n"
+    assert dst.read_text() == expected
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        ("# template-files-if", ""),
+        ("before\n  # template-files-endif \t", "before\n"),
+        (
+            (
+                "# template-files-set\n# template-files-else\n\n"
+                "run: |\n"
+                "  # template-files-raw\n"
+                "  [[ -f file ]] && echo hello\n"
+                "  # template-files-endraw\n"
+            ),
+            "\nrun: |\n  [[ -f file ]] && echo hello\n",
+        ),
+        (
+            (
+                "# template-files-if explanation\n"
+                "value: true  # template-files-endif\n"
+                "text: '# template-files-else'\n"
+                "# An ordinary comment.\n\n"
+                "last line without newline"
+            ),
+            (
+                "# template-files-if explanation\n"
+                "value: true  # template-files-endif\n"
+                "text: '# template-files-else'\n"
+                "# An ordinary comment.\n\n"
+                "last line without newline"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_template_file_removes_only_marker_lines(
+    tmp_path: Path, content: str, expected: str, newline: str
+) -> None:
+    (tmp_path / "template").write_text(content)
+    environment = AuditEnvironment(keep_trailing_newline=True, newline_sequence=newline)
+    repository = LocalRepository(tmp_path)
+    dst = tmp_path / "out"
+
+    assert template_file(environment, repository, repository, "template", dst, {}) == (
+        0,
+        False,
+    )
+    assert dst.read_bytes() == expected.replace("\n", newline).encode()
+
+
 def test_template_file_fetch_error(
     tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
 ) -> None:

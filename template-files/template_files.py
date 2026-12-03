@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections import defaultdict
@@ -445,8 +446,14 @@ def template_file(
     with env.audit(upstream_repo.full_name, src, dst) as (stubs, variables):
         try:
             template = env.from_string(content)
+            rendered = template.render(**{**context, **standard_context})
+            rendered = re.sub(
+                r"(?m)^[ \t]*# template-files-[a-z]+[ \t]*(?:\r?\n|\Z)",
+                "",
+                rendered,
+            )
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(template.render(**{**context, **standard_context}))
+            dst.write_text(rendered)
         except Exception as err:
             # Exception: catch all errors whether they are Jinja2 or Python errors
             perror(f"* :cross_mark: Failed to template `{src}`: {err}", indent=INDENT)
