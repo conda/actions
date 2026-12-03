@@ -68,6 +68,14 @@ Templates have access to the [Jinja filters](https://jinja.palletsprojects.com/e
 
 This lets a fragment be written as standalone YAML and still be indented for its destination.
 
+## Template Comments
+
+Templates can put Jinja block tags on `# template-files-<tag>` comment lines to
+keep the source valid YAML. After rendering, the action removes lines containing
+only these markers, such as `# template-files-if` or `# template-files-endraw`.
+Ordinary comments, inline markers, and marker comments with additional text are
+preserved.
+
 ## Missing Sources
 
 A `src` that no longer exists upstream is treated as if it had `remove: true`: the
