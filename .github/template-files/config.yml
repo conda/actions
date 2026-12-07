@@ -10,7 +10,6 @@ conda/infrastructure:
   # [optional] to include repo in https://github.com/orgs/conda/projects/2
   - .github/workflows/issues.yml
   - .github/workflows/labels.yml
-  - .github/workflows/project.yml
 
   # [optional] stale bot workflows
   - .github/workflows/stale.yml
@@ -47,7 +46,6 @@ conda/infrastructure:
       github_actions: true
       pre_commit: true
       docs: false
-
   # [optional] rever release files  # codespell:ignore rever
   # - src: templates/releases/RELEASE.md
   #   dst: RELEASE.md
