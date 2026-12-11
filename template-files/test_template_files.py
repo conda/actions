@@ -56,6 +56,7 @@ ON_LINUX: Final = sys.platform == "linux"
 DATA: Final = Path(__file__).parent / "data"
 CONFIGS: Final = DATA / "configs"
 EXPECTED: Final = DATA / "expected"
+TEMPLATES: Final = DATA / "templates"
 UPSTREAM: Final = DATA / "upstream"
 
 WARNING_EMOJI: Final = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}"
@@ -495,7 +496,7 @@ def test_template_file(tmp_path: Path, capsys: CaptureFixture) -> None:
 
 def test_template_file_trims_markers(tmp_path: Path, capsys: CaptureFixture) -> None:
     environment = AuditEnvironment(
-        loader=FileSystemLoader(UPSTREAM),
+        loader=FileSystemLoader(TEMPLATES),
         block_start_string="[%",
         block_end_string="%]",
         variable_start_string="[[",
@@ -505,7 +506,7 @@ def test_template_file_trims_markers(tmp_path: Path, capsys: CaptureFixture) -> 
         keep_trailing_newline=True,
     )
     current = LocalRepository(tmp_path)
-    upstream = LocalRepository(UPSTREAM)
+    upstream = LocalRepository(TEMPLATES)
 
     assert template_file(
         environment, current, upstream, "markers", tmp_path / "out", {}

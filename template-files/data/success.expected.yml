@@ -5,3 +5,5 @@
     dst: .github_cache/template-files/success/file2.txt
     with:
       variable: value
+  - src: markers
+    dst: .github_cache/template-files/success/markers
