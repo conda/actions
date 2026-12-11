@@ -22,7 +22,6 @@ from rich.measure import Measurement
 from rich.text import Text
 
 from template_files import (
-    STATEMENT_TAGS,
     TEMPLATE_MARKER,
     ActionError,
     AuditContext,
@@ -270,18 +269,31 @@ def test_AuditEnvironment_dedent() -> None:
     assert template.render(value="") == ""
 
 
-@pytest.mark.parametrize("tag", STATEMENT_TAGS)
 @pytest.mark.parametrize("prefix", ["", "  ", "    "])
 @pytest.mark.parametrize("newline", ["", "\n", "\r\n"])
-def test_TEMPLATE_MARKER_matches(tag: str, prefix: str, newline: str) -> None:
-    assert TEMPLATE_MARKER.fullmatch(f"{prefix}# template-files-{tag}{newline}")
+@pytest.mark.parametrize("text", ["", " anything after the colon"])
+def test_TEMPLATE_MARKER_matches_colon(prefix: str, newline: str, text: str) -> None:
+    match = TEMPLATE_MARKER.fullmatch(f"{prefix}# template-files:{text}{newline}")
+    assert match
+    assert match.group("colon") == ":"
+    assert match.group("legacy") is None
+
+
+@pytest.mark.parametrize("prefix", ["", "  ", "    "])
+@pytest.mark.parametrize("newline", ["", "\n", "\r\n"])
+@pytest.mark.parametrize("tag", ["if", "endif", "set", "raw", "expression"])
+def test_TEMPLATE_MARKER_matches_legacy(prefix: str, newline: str, tag: str) -> None:
+    match = TEMPLATE_MARKER.fullmatch(f"{prefix}# template-files-{tag}{newline}")
+    assert match
+    assert match.group("colon") is None
+    assert match.group("legacy") == f"-{tag}"
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        "# template-files-notes",
-        "# template-files-foo\n",
+        "# template files:\n",
+        "# template-files\n",
         "# some other comment\n",
         "key: value\n",
     ],

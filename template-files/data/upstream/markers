@@ -1,18 +1,20 @@
 # statement tags
 
-# template-files-set [%- set value = "set" -%]
+# template-files: [%- set value = "set" -%]
 
-# template-files-if [%- if value == "set" %]
+# template-files: [%- if value == "set" %]
 matched: [[ value ]]
-# template-files-elif [%- elif false %]
+# template-files: [%- elif false %]
 unreachable
-# template-files-else [%- else %]
+# template-files: [%- else %]
 unreachable
-# template-files-endif [%- endif %]
+# template-files: [%- endif %]
 
-# template-files-raw [%- raw %]
+# template-files: [%- raw %]
 [[ not templated ]]
-# template-files-endraw [%- endraw %]
+# template-files: [%- endraw %]
 
-# template-files-notes are kept because "notes" is not a statement tag
-# template-files-unknown too
+# template-files legacy markers are still stripped
+# template-files-if
+
+# an ordinary comment without the prefix is kept

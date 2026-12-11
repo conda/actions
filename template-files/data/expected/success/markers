@@ -4,5 +4,6 @@ matched: set
 
 [[ not templated ]]
 
-# template-files-notes are kept because "notes" is not a statement tag
-# template-files-unknown too
+# template-files legacy markers are still stripped
+
+# an ordinary comment without the prefix is kept
