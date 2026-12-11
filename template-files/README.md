@@ -68,6 +68,41 @@ Templates have access to the [Jinja filters](https://jinja.palletsprojects.com/e
 
 This lets a fragment be written as standalone YAML and still be indented for its destination.
 
+## YAML-Safe Block Tags
+
+Jinja's default delimiters (`{{ }}`, `{% %}`) collide with Mermaid, GitHub Actions
+expressions, and Python, so this action uses `[[ ]]` for expressions and `[% %]` for
+statements. A bare `[% ... %]` line would not parse as YAML, so put block tags on a
+YAML comment line prefixed with `template-files:`:
+
+```yaml
+# template-files: [%- set gha_dirs = ... %]
+# template-files: [%- if gha_dirs %]
+name: ci
+# template-files: [%- else %]
+name: disabled
+# template-files: [%- endif %]
+```
+
+This keeps the template valid YAML, so dependabot and pre-commit YAML hooks can parse it
+before Jinja runs. After rendering, the leading `# template-files:` text is still there,
+so the action strips any line matching
+
+```
+# template-files:
+```
+
+The prefix is a fixed sentinel, not a Jinja tag name, so the same `# template-files:` is
+used for every block tag and for variable output alike. Trailing text after the colon is
+allowed but ignored. Those lines are removed from the rendered file along with their
+newline, so no blank lines are left behind. An ordinary comment that does not start with
+`# template-files:` is kept.
+
+Older templates used `# template-files-<tag>` (for example `# template-files-if`). Those
+lines are still stripped so existing templates keep working; new templates should use the
+`# template-files:` form.
+
+
 ## Missing Sources
 
 A `src` that no longer exists upstream is treated as if it had `remove: true`: the

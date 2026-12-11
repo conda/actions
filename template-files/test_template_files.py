@@ -22,6 +22,7 @@ from rich.measure import Measurement
 from rich.text import Text
 
 from template_files import (
+    TEMPLATE_MARKER,
     ActionError,
     AuditContext,
     AuditEnvironment,
@@ -54,6 +55,8 @@ if TYPE_CHECKING:
 ON_LINUX: Final = sys.platform == "linux"
 DATA: Final = Path(__file__).parent / "data"
 CONFIGS: Final = DATA / "configs"
+EXPECTED: Final = DATA / "expected"
+TEMPLATES: Final = DATA / "templates"
 UPSTREAM: Final = DATA / "upstream"
 
 WARNING_EMOJI: Final = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}"
@@ -267,6 +270,39 @@ def test_AuditEnvironment_dedent() -> None:
     assert template.render(value="") == ""
 
 
+@pytest.mark.parametrize("prefix", ["", "  ", "    "])
+@pytest.mark.parametrize("newline", ["", "\n", "\r\n"])
+@pytest.mark.parametrize("text", ["", " anything after the colon"])
+def test_TEMPLATE_MARKER_matches_colon(prefix: str, newline: str, text: str) -> None:
+    match = TEMPLATE_MARKER.fullmatch(f"{prefix}# template-files:{text}{newline}")
+    assert match
+    assert match.group("colon") == ":"
+    assert match.group("legacy") is None
+
+
+@pytest.mark.parametrize("prefix", ["", "  ", "    "])
+@pytest.mark.parametrize("newline", ["", "\n", "\r\n"])
+@pytest.mark.parametrize("tag", ["if", "endif", "set", "raw", "expression"])
+def test_TEMPLATE_MARKER_matches_legacy(prefix: str, newline: str, tag: str) -> None:
+    match = TEMPLATE_MARKER.fullmatch(f"{prefix}# template-files-{tag}{newline}")
+    assert match
+    assert match.group("colon") is None
+    assert match.group("legacy") == f"-{tag}"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "# template files:\n",
+        "# template-files\n",
+        "# some other comment\n",
+        "key: value\n",
+    ],
+)
+def test_TEMPLATE_MARKER_ignores(line: str) -> None:
+    assert not TEMPLATE_MARKER.fullmatch(line)
+
+
 def test_validate_file(tmp_path: Path) -> None:
     # directory
     with pytest.raises(ArgumentTypeError, match=r"not a valid file"):
@@ -456,6 +492,30 @@ def test_template_file(tmp_path: Path, capsys: CaptureFixture) -> None:
     stdout, stderr = capsys.readouterr()
     assert not stdout
     assert stderr
+
+
+def test_template_file_trims_markers(tmp_path: Path, capsys: CaptureFixture) -> None:
+    environment = AuditEnvironment(
+        loader=FileSystemLoader(TEMPLATES),
+        block_start_string="[%",
+        block_end_string="%]",
+        variable_start_string="[[",
+        variable_end_string="]]",
+        comment_start_string="[#",
+        comment_end_string="#]",
+        keep_trailing_newline=True,
+    )
+    current = LocalRepository(tmp_path)
+    upstream = LocalRepository(TEMPLATES)
+
+    assert template_file(
+        environment, current, upstream, "markers", tmp_path / "out", {}
+    ) == (0, False)
+    stdout, stderr = capsys.readouterr()
+    assert not stderr
+    assert (tmp_path / "out").read_text() == (
+        EXPECTED / "success" / "markers"
+    ).read_text()
 
 
 def test_template_file_fetch_error(

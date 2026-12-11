@@ -1,0 +1,9 @@
+# statement tags
+
+matched: set
+
+[[ not templated ]]
+
+# template-files legacy markers are still stripped
+
+# an ordinary comment without the prefix is kept

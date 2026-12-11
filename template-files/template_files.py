@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections import defaultdict
@@ -46,6 +47,28 @@ if TYPE_CHECKING:
 
 INDENT = 4
 CONSOLE = Console(color_system="standard", width=100_000_000, record=True)
+
+# a rendered line that is only a `# template-files:` marker left behind after
+# Jinja consumes the block tag; the `colon` group is the preferred form, the
+# `legacy` group still matches `# template-files-<tag>` so existing templates
+# keep working until they migrate, and the trailing newline is optional so the
+# whole line is removed without leaving a blank line behind
+TEMPLATE_MARKER = re.compile(
+    r"""
+    \s*                     # leading indentation
+    \#                      # the YAML comment marker
+    \s*                     # optional space after `#`
+    template-files          # the fixed sentinel text
+    (?:
+        (?P<colon>:)        # preferred form: `# template-files:`
+        |
+        (?P<legacy>-[a-z]+) # legacy form: `# template-files-<tag>`
+    )
+    .*                      # any trailing text (ignored)
+    (?:\r?\n)?              # optional trailing newline, removed with the line
+    """,
+    flags=re.VERBOSE,
+)
 
 
 def print(renderable, *, indent: int = 0, console: Console = CONSOLE, **kwargs) -> None:
@@ -446,7 +469,17 @@ def template_file(
         try:
             template = env.from_string(content)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(template.render(**{**context, **standard_context}))
+            rendered = template.render(**{**context, **standard_context})
+            # Jinja leaves the text of the `[%- ... %]` block tag behind, i.e. the
+            # `# template-files:` marker that kept the template YAML-parseable;
+            # remove those whole lines (including their newline), keeping the rest
+            dst.write_text(
+                "".join(
+                    line
+                    for line in rendered.splitlines(keepends=True)
+                    if not TEMPLATE_MARKER.fullmatch(line)
+                )
+            )
         except Exception as err:
             # Exception: catch all errors whether they are Jinja2 or Python errors
             perror(f"* :cross_mark: Failed to template `{src}`: {err}", indent=INDENT)

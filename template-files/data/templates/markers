@@ -1,0 +1,20 @@
+# statement tags
+
+# template-files: [%- set value = "set" -%]
+
+# template-files: [%- if value == "set" %]
+matched: [[ value ]]
+# template-files: [%- elif false %]
+unreachable
+# template-files: [%- else %]
+unreachable
+# template-files: [%- endif %]
+
+# template-files: [%- raw %]
+[[ not templated ]]
+# template-files: [%- endraw %]
+
+# template-files legacy markers are still stripped
+# template-files-if
+
+# an ordinary comment without the prefix is kept
