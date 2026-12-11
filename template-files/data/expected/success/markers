@@ -1,0 +1,8 @@
+# statement tags
+
+matched: set
+
+[[ not templated ]]
+
+# template-files-notes are kept because "notes" is not a statement tag
+# template-files-unknown too

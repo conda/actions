@@ -1,0 +1,18 @@
+# statement tags
+
+# template-files-set [%- set value = "set" -%]
+
+# template-files-if [%- if value == "set" %]
+matched: [[ value ]]
+# template-files-elif [%- elif false %]
+unreachable
+# template-files-else [%- else %]
+unreachable
+# template-files-endif [%- endif %]
+
+# template-files-raw [%- raw %]
+[[ not templated ]]
+# template-files-endraw [%- endraw %]
+
+# template-files-notes are kept because "notes" is not a statement tag
+# template-files-unknown too

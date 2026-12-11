@@ -22,6 +22,8 @@ from rich.measure import Measurement
 from rich.text import Text
 
 from template_files import (
+    STATEMENT_TAGS,
+    TEMPLATE_MARKER,
     ActionError,
     AuditContext,
     AuditEnvironment,
@@ -54,6 +56,7 @@ if TYPE_CHECKING:
 ON_LINUX: Final = sys.platform == "linux"
 DATA: Final = Path(__file__).parent / "data"
 CONFIGS: Final = DATA / "configs"
+EXPECTED: Final = DATA / "expected"
 UPSTREAM: Final = DATA / "upstream"
 
 WARNING_EMOJI: Final = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}"
@@ -267,6 +270,26 @@ def test_AuditEnvironment_dedent() -> None:
     assert template.render(value="") == ""
 
 
+@pytest.mark.parametrize("tag", STATEMENT_TAGS)
+@pytest.mark.parametrize("prefix", ["", "  ", "    "])
+@pytest.mark.parametrize("newline", ["", "\n", "\r\n"])
+def test_TEMPLATE_MARKER_matches(tag: str, prefix: str, newline: str) -> None:
+    assert TEMPLATE_MARKER.fullmatch(f"{prefix}# template-files-{tag}{newline}")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "# template-files-notes",
+        "# template-files-foo\n",
+        "# some other comment\n",
+        "key: value\n",
+    ],
+)
+def test_TEMPLATE_MARKER_ignores(line: str) -> None:
+    assert not TEMPLATE_MARKER.fullmatch(line)
+
+
 def test_validate_file(tmp_path: Path) -> None:
     # directory
     with pytest.raises(ArgumentTypeError, match=r"not a valid file"):
@@ -456,6 +479,30 @@ def test_template_file(tmp_path: Path, capsys: CaptureFixture) -> None:
     stdout, stderr = capsys.readouterr()
     assert not stdout
     assert stderr
+
+
+def test_template_file_trims_markers(tmp_path: Path, capsys: CaptureFixture) -> None:
+    environment = AuditEnvironment(
+        loader=FileSystemLoader(UPSTREAM),
+        block_start_string="[%",
+        block_end_string="%]",
+        variable_start_string="[[",
+        variable_end_string="]]",
+        comment_start_string="[#",
+        comment_end_string="#]",
+        keep_trailing_newline=True,
+    )
+    current = LocalRepository(tmp_path)
+    upstream = LocalRepository(UPSTREAM)
+
+    assert template_file(
+        environment, current, upstream, "markers", tmp_path / "out", {}
+    ) == (0, False)
+    stdout, stderr = capsys.readouterr()
+    assert not stderr
+    assert (tmp_path / "out").read_text() == (
+        EXPECTED / "success" / "markers"
+    ).read_text()
 
 
 def test_template_file_fetch_error(
