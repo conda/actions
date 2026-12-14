@@ -24,6 +24,10 @@ FILES = {
 
 
 def github(endpoint, payload=None):
+    """Call the GitHub API with `gh api` and return the decoded JSON response.
+
+    A payload sends a POST request with the payload as its JSON body.
+    """
     command = ["gh", "api", endpoint]
     if payload is not None:
         command += ["--method", "POST", "--input", "-"]
@@ -35,6 +39,10 @@ def github(endpoint, payload=None):
 
 
 def download(repository, run, artifact_name, directory):
+    """Copy the benchmark files of the run's named artifact into `directory`.
+
+    Return False when the run has no unexpired artifact with that name.
+    """
     # Paginate because a test matrix may produce many unrelated artifacts.
     for page in range(1, 100):
         artifacts = github(
@@ -59,6 +67,11 @@ def download(repository, run, artifact_name, directory):
 
 
 def read_bundle(archive, directory):
+    """Write the expected benchmark files from a zipped artifact into `directory`.
+
+    Only the names in `FILES` are read, so the artifact cannot choose output
+    paths. Duplicate entries and bundles over 32 MiB are rejected.
+    """
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
         # Read only fixed filenames. Never extract paths or execute artifact code.
         selected = [entry for entry in bundle.infolist() if entry.filename in FILES]
@@ -71,10 +84,16 @@ def read_bundle(archive, directory):
 
 
 def read_json(directory, filename):
+    """Load a JSON file from the downloaded artifact files."""
     return json.loads((directory / filename).read_text(encoding="utf-8"))
 
 
 def pull_request(directory, run, repository):
+    """Return the pull request number and the base SHA recorded by the producer.
+
+    Return None when the pull request head has moved on since the run. Raise
+    when the event saved in the artifact does not match the pull request.
+    """
     event = read_json(directory, "event.json")
     number = event["number"]
     if type(number) is not int or not 0 < number < 2**53:
@@ -97,6 +116,12 @@ def pull_request(directory, run, repository):
 
 
 def testbed(head, metadata, sha):
+    """Name the Bencher testbed after the runner image, architecture, Python and CPU.
+
+    Raise when the results or the harness do not come from `sha`, or when the
+    runner image is not an expected one. Names longer than 64 characters are
+    shortened and end in a hash.
+    """
     if head["commit_info"]["id"] != sha or metadata["harness_sha"] != sha:
         raise ValueError("Benchmark revision or harness does not match the workflow")
     if metadata["runner"] not in {"ubuntu-24.04", "ubuntu-26.04"}:
@@ -116,6 +141,10 @@ def testbed(head, metadata, sha):
 
 
 def comparison_reason(head, base, base_sha):
+    """Return why the base and head results cannot be compared, or None if they can.
+
+    Raise when the base results do not come from `base_sha`.
+    """
     if base["commit_info"]["id"] != base_sha:
         raise ValueError("Base revision does not match the producer event")
     machine, baseline_machine = head["machine_info"], base["machine_info"]
@@ -131,11 +160,17 @@ def comparison_reason(head, base, base_sha):
 
 
 def summarize(message):
+    """Append `message` to the job's step summary."""
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         print(message, file=summary)
 
 
 def neutral(repository, run, title, message, informational=False, details_url=None):
+    """Post a completed check with a neutral conclusion on the run's head commit.
+
+    `informational` names it as the measurements check instead of the
+    comparison check. The details link defaults to the producer run.
+    """
     github(
         f"repos/{repository}/check-runs",
         {
@@ -152,12 +187,18 @@ def neutral(repository, run, title, message, informational=False, details_url=No
 
 
 def report_metric(bmf_version):
+    """Return the metric a Bencher project reports for its BMF version.
+
+    Version 1 projects report the latency `mean`, version 0 projects a single
+    `value`.
+    """
     if type(bmf_version) is not int or bmf_version not in (0, 1):
         raise ValueError("Unsupported Bencher project BMF version")
     return "mean" if bmf_version else "value"
 
 
 def project_metric(project, credentials):
+    """Look up the Bencher project's BMF version and return its report metric."""
     result = subprocess.run(
         ["bencher", "project", "view", project, *credentials],
         check=False,
@@ -173,6 +214,10 @@ def project_metric(project, credentials):
 
 
 def threshold(test, minimum, maximum, upper, metric):
+    """Return `bencher run` options for an upper latency threshold.
+
+    The metric is passed only when it differs from Bencher's default `value`.
+    """
     return [
         "--threshold-measure",
         "latency",
@@ -188,6 +233,12 @@ def threshold(test, minimum, maximum, upper, metric):
 
 
 def report_links(uploaded):
+    """Return the report URL and the chart URLs for a report from `bencher run`.
+
+    Each chart shows at most eight benchmarks and eight measures, because
+    Bencher limits how many it plots at once. Raise when the report has no
+    chart data or its times are invalid.
+    """
     project = quote(uploaded["project"]["slug"], safe="")
     report_id = str(UUID(uploaded["uuid"]))
     results = [result for iteration in uploaded["results"] for result in iteration]
@@ -235,6 +286,11 @@ def report_links(uploaded):
 
 
 def run_bencher(command):
+    """Run a `bencher run` command and return its exit code and report links.
+
+    The links are None when a failed command left no readable report. The
+    captured output is never printed because it can contain credentials.
+    """
     result = subprocess.run(command, check=False, capture_output=True, text=True)
     try:
         links = report_links(json.loads(result.stdout))
@@ -249,6 +305,13 @@ def run_bencher(command):
 
 
 def upload(directory, run, project, policy, ci_id, bed, pr):
+    """Upload the benchmark results to Bencher.
+
+    For a pull request, the base results go to a branch for this run first and
+    the PR branch starts from it, so the PR is compared with a base measured on
+    the same runner. A push is checked against its branch history with a
+    t-test. Return the Bencher exit code and the report links by label.
+    """
     key, token = os.environ.get("INPUT_API_KEY"), os.environ.get("INPUT_API_TOKEN")
     if bool(key) == bool(token):
         raise ValueError("Configure exactly one Bencher API key or API token")
@@ -320,6 +383,13 @@ def upload(directory, run, project, policy, ci_id, bed, pr):
 
 
 def report(directory, run, repository, project, policy, ci_id):
+    """Check the downloaded results, upload them and summarize the outcome.
+
+    Outdated pull request heads are skipped. When the results lack runner
+    metadata or cannot be compared with the base, nothing is uploaded and a
+    pull request gets a neutral check that says why. Return the Bencher exit
+    code.
+    """
     is_pr = run["event"] == "pull_request"
     pr = pull_request(directory, run, repository) if is_pr else None
     if is_pr and not pr:
@@ -406,6 +476,10 @@ def report(directory, run, repository, project, policy, ci_id):
 
 
 def main():
+    """Validate the workflow_run event and action inputs, then report the results.
+
+    Return the process exit code.
+    """
     if os.environ["GITHUB_EVENT_NAME"] != "workflow_run":
         raise ValueError("This action requires a workflow_run event")
     event = json.loads(
