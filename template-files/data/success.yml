@@ -5,6 +5,8 @@
     dst: .github_cache/template-files/success/file2.txt
     with:
       variable: value
+  - src: markers
+    dst: .github_cache/template-files/success/markers
   # explicit removal: delete dst and drop this entry from the config
   - dst: .github_cache/template-files/success/remove-explicit.txt
     remove: true

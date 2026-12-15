@@ -54,6 +54,8 @@ if TYPE_CHECKING:
 ON_LINUX: Final = sys.platform == "linux"
 DATA: Final = Path(__file__).parent / "data"
 CONFIGS: Final = DATA / "configs"
+EXPECTED: Final = DATA / "expected"
+TEMPLATES: Final = DATA / "templates"
 UPSTREAM: Final = DATA / "upstream"
 
 WARNING_EMOJI: Final = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}"
@@ -456,6 +458,126 @@ def test_template_file(tmp_path: Path, capsys: CaptureFixture) -> None:
     stdout, stderr = capsys.readouterr()
     assert not stdout
     assert stderr
+
+
+@pytest.mark.parametrize("test_after_build", [False, True])
+@pytest.mark.parametrize("conda_build_arguments", ["", "-c conda-canary/label/dev"])
+def test_template_file_removes_conditional_markers(
+    tmp_path: Path, test_after_build: bool, conda_build_arguments: str
+) -> None:
+    (tmp_path / "template.yml").write_text(
+        "with:\n"
+        "  # Keep this comment.\n"
+        "  # template-files-if [%- if test_after_build %]\n"
+        "  test-after-build: 'true'\n"
+        "  # template-files-endif [%- endif %]\n"
+        "  # template-files-if [%- if conda_build_arguments %]\n"
+        "  conda-build-arguments: [[ conda_build_arguments ]]\n"
+        "  # template-files-endif [%- endif %]\n"
+        "  upload: dry-run\n"
+    )
+    environment = AuditEnvironment(
+        block_start_string="[%",
+        block_end_string="%]",
+        variable_start_string="[[",
+        variable_end_string="]]",
+        keep_trailing_newline=True,
+    )
+    repository = LocalRepository(tmp_path)
+    dst = tmp_path / "out.yml"
+
+    assert template_file(
+        environment,
+        repository,
+        repository,
+        "template.yml",
+        dst,
+        {
+            "test_after_build": test_after_build,
+            "conda_build_arguments": conda_build_arguments,
+        },
+    ) == (0, False)
+
+    expected = "with:\n  # Keep this comment.\n"
+    if test_after_build:
+        expected += "  test-after-build: 'true'\n"
+    if conda_build_arguments:
+        expected += "  conda-build-arguments: -c conda-canary/label/dev\n"
+    expected += "  upload: dry-run\n"
+    assert dst.read_text() == expected
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        ("# template-files-if", ""),
+        ("before\n  # template-files-endif \t", "before\n"),
+        (
+            (
+                "# template-files-set\n# template-files-else\n\n"
+                "run: |\n"
+                "  # template-files-raw\n"
+                "  [[ -f file ]] && echo hello\n"
+                "  # template-files-endraw\n"
+            ),
+            "\nrun: |\n  [[ -f file ]] && echo hello\n",
+        ),
+        (
+            (
+                "# template-files-if explanation\n"
+                "value: true  # template-files-endif\n"
+                "text: '# template-files-else'\n"
+                "# An ordinary comment.\n\n"
+                "last line without newline"
+            ),
+            (
+                "# template-files-if explanation\n"
+                "value: true  # template-files-endif\n"
+                "text: '# template-files-else'\n"
+                "# An ordinary comment.\n\n"
+                "last line without newline"
+            ),
+        ),
+        # adjacent source lines collapse stacked markers onto one rendered line
+        ("# template-files-set# template-files-if\nvalue\n", "value\n"),
+        ("# template-files-set # template-files-if\nvalue\n", "value\n"),
+    ],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_template_file_removes_only_marker_lines(
+    tmp_path: Path, content: str, expected: str, newline: str
+) -> None:
+    (tmp_path / "template").write_text(content)
+    environment = AuditEnvironment(keep_trailing_newline=True, newline_sequence=newline)
+    repository = LocalRepository(tmp_path)
+    dst = tmp_path / "out"
+
+    assert template_file(environment, repository, repository, "template", dst, {}) == (
+        0,
+        False,
+    )
+    assert dst.read_bytes() == expected.replace("\n", newline).encode()
+
+
+def test_template_file_markers(tmp_path: Path) -> None:
+    environment = AuditEnvironment(
+        loader=FileSystemLoader(TEMPLATES),
+        block_start_string="[%",
+        block_end_string="%]",
+        variable_start_string="[[",
+        variable_end_string="]]",
+        comment_start_string="[#",
+        comment_end_string="#]",
+        keep_trailing_newline=True,
+    )
+    repository = LocalRepository(TEMPLATES)
+
+    assert template_file(
+        environment, repository, repository, "markers", tmp_path / "out", {}
+    ) == (0, False)
+    assert (tmp_path / "out").read_text() == (
+        EXPECTED / "success" / "markers"
+    ).read_text()
 
 
 def test_template_file_fetch_error(
