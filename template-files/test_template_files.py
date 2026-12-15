@@ -54,6 +54,8 @@ if TYPE_CHECKING:
 ON_LINUX: Final = sys.platform == "linux"
 DATA: Final = Path(__file__).parent / "data"
 CONFIGS: Final = DATA / "configs"
+EXPECTED: Final = DATA / "expected"
+TEMPLATES: Final = DATA / "templates"
 UPSTREAM: Final = DATA / "upstream"
 
 WARNING_EMOJI: Final = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}"
@@ -536,6 +538,9 @@ def test_template_file_removes_conditional_markers(
                 "last line without newline"
             ),
         ),
+        # adjacent source lines collapse stacked markers onto one rendered line
+        ("# template-files-set# template-files-if\nvalue\n", "value\n"),
+        ("# template-files-set # template-files-if\nvalue\n", "value\n"),
     ],
 )
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
@@ -552,6 +557,27 @@ def test_template_file_removes_only_marker_lines(
         False,
     )
     assert dst.read_bytes() == expected.replace("\n", newline).encode()
+
+
+def test_template_file_markers(tmp_path: Path) -> None:
+    environment = AuditEnvironment(
+        loader=FileSystemLoader(TEMPLATES),
+        block_start_string="[%",
+        block_end_string="%]",
+        variable_start_string="[[",
+        variable_end_string="]]",
+        comment_start_string="[#",
+        comment_end_string="#]",
+        keep_trailing_newline=True,
+    )
+    repository = LocalRepository(TEMPLATES)
+
+    assert template_file(
+        environment, repository, repository, "markers", tmp_path / "out", {}
+    ) == (0, False)
+    assert (tmp_path / "out").read_text() == (
+        EXPECTED / "success" / "markers"
+    ).read_text()
 
 
 def test_template_file_fetch_error(
