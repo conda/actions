@@ -201,12 +201,10 @@ class AuditContext(Context):
         return value
 
 
-def toyaml(value: Any, flow: bool | None = None) -> str:
+def toyaml(value: Any, flow: bool = False) -> str:
     # single quotes so output matches the formatting used by the repositories'
-    # pre-commit hooks; when flow is not given, a multi-line string is rendered
-    # in block style so it stays readable
-    if flow is None:
-        flow = not (isinstance(value, str) and "\n" in value)
+    # pre-commit hooks; block style keeps multi-line strings and collections
+    # readable, and flow=True collapses them onto one line instead
     option = yamlrocks.OPT_SINGLE_QUOTES
     if flow:
         option |= yamlrocks.OPT_FLOW_STYLE

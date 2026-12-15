@@ -270,63 +270,33 @@ def test_AuditEnvironment_dedent() -> None:
 def test_AuditEnvironment_toyaml() -> None:
     environment = AuditEnvironment()
     template = environment.from_string("{{ value | toyaml }}")
-    assert template.render(value=["/.github/workflows"]) == "[/.github/workflows]"
-    assert (
-        template.render(value=["/.github/workflows", "/.github/actions/setup-env"])
-        == "[/.github/workflows, /.github/actions/setup-env]"
-    )
-    # quoting is only inserted when YAML would otherwise change the value
-    assert template.render(value=["true"]) == "['true']"
-    assert template.render(value=[""]) == "['']"
-    assert template.render(value=[]) == "[]"
-
-
-def test_AuditEnvironment_toyaml_block() -> None:
-    environment = AuditEnvironment()
-    template = environment.from_string("{{ value | toyaml(false) }}")
-    # flow=False keeps collections and multi-line strings in block style
+    # block style by default; quoting is only inserted when YAML would
+    # otherwise change the value
     assert template.render(value=["/a", "/b"]) == "- /a\n- /b"
-    assert (
-        template.render(value={"exclude": "docs/**\nnews/TEMPLATE"})
-        == "exclude: |-\n  docs/**\n  news/TEMPLATE"
-    )
-    # a single-line string is still valid block-style YAML
-    assert (
-        template.render(value={"exclude": "/node_modules/"})
-        == "exclude: /node_modules/"
-    )
-
-
-def test_AuditEnvironment_toyaml_autodetect() -> None:
-    environment = AuditEnvironment()
-    template = environment.from_string("{{ value | toyaml }}")
-    # only a root string with a newline switches to block; everything else is flow
-    assert template.render(value=["/a", "/b"]) == "[/a, /b]"
-    assert (
-        template.render(value={"exclude": "/node_modules/"})
-        == "{exclude: /node_modules/}"
-    )
-    assert (
-        template.render(value={"exclude": "docs/**\nnews/TEMPLATE"})
-        == '{exclude: "docs/**\\nnews/TEMPLATE"}'
-    )
+    assert template.render(value=["true"]) == "- 'true'"
+    assert template.render(value=[""]) == "- ''"
+    assert template.render(value=[]) == "[]"
+    assert template.render(value="conda") == "conda"
+    # multi-line strings render as block scalars
     assert (
         template.render(value="docs/**\nnews/TEMPLATE")
         == "|-\n  docs/**\n  news/TEMPLATE"
     )
-    # an explicit flow argument overrides detection
-    explicit = environment.from_string("{{ value | toyaml(false) }}")
-    assert explicit.render(value=["/a", "/b"]) == "- /a\n- /b"
+    assert (
+        template.render(value={"exclude": "docs/**\nnews/TEMPLATE"})
+        == "exclude: |-\n  docs/**\n  news/TEMPLATE"
+    )
 
 
-def test_AuditEnvironment_toyaml_flow_string() -> None:
+def test_AuditEnvironment_toyaml_flow() -> None:
     environment = AuditEnvironment()
     template = environment.from_string("{{ value | toyaml(true) }}")
-    # an explicit flow argument inlines a multi-line string with escaped newlines
+    # flow=True inlines collections and multi-line strings
+    assert template.render(value=["/a", "/b"]) == "[/a, /b]"
+    assert template.render(value={"exclude": "/x"}) == "{exclude: /x}"
     assert (
         template.render(value="docs/**\nnews/TEMPLATE") == '"docs/**\\nnews/TEMPLATE"'
     )
-    assert template.render(value="/node_modules/") == "/node_modules/"
     assert template.render(value="true") == "'true'"
 
 
