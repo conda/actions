@@ -201,6 +201,23 @@ class AuditContext(Context):
         return value
 
 
+def toyaml(value: Any, flow: bool | None = None) -> str:
+    # single quotes so output matches the formatting used by the repositories'
+    # pre-commit hooks; when flow is not given, a multi-line string is rendered
+    # in block style so it stays readable
+    if flow is None:
+        flow = not (isinstance(value, str) and "\n" in value)
+    option = yamlrocks.OPT_SINGLE_QUOTES
+    if flow:
+        option |= yamlrocks.OPT_FLOW_STYLE
+    # a bare scalar ignores the flow option, so force inline style by dumping it
+    # as a single-item list and stripping the surrounding brackets
+    if flow and isinstance(value, str):
+        rendered = yamlrocks.dumps([value], option=option, width=10**9).decode()
+        return rendered.strip()[1:-1]
+    return yamlrocks.dumps(value, option=option, width=10**9).decode().strip()
+
+
 class AuditEnvironment(Environment):
     current: tuple[str, str, str] | None = None
     stubs: dict[AuditCurrent, AuditCounter]
@@ -212,6 +229,7 @@ class AuditEnvironment(Environment):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.filters["dedent"] = dedent
+        self.filters["toyaml"] = toyaml
         self.stubs = defaultdict(lambda: defaultdict(int))
         self.variables = defaultdict(dict)
         self.cache = AuditStubs(self, self.cache)
