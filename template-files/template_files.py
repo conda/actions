@@ -29,7 +29,7 @@ from wrapt import ObjectProxy
 
 if TYPE_CHECKING:
     import weakref
-    from collections.abc import Iterator, MutableMapping, Sequence
+    from collections.abc import Generator, MutableMapping, Sequence
     from typing import Any
 
     from github.Repository import Repository
@@ -235,13 +235,13 @@ class AuditEnvironment(Environment):
     @contextmanager
     def audit(
         self, file: str, src: str, dst: str
-    ) -> Iterator[tuple[AuditCounter, AuditRegister]]:
+    ) -> Generator[tuple[AuditCounter, AuditRegister], None, None]:
         class AuditUndefined(Undefined):
             # this is used to distinguish between optional and missing context values
-            def __str__(slf) -> str:
+            def __str__(_self) -> str:
                 # only store undefined variables, ignore missing attributes/elements
-                if slf._undefined_obj is missing and self.current:
-                    self.variables[self.current][slf._undefined_name] = slf
+                if _self._undefined_obj is missing and self.current:
+                    self.variables[self.current][_self._undefined_name] = _self
                 return super().__str__()
 
         stored_undefined = self.undefined
