@@ -137,6 +137,14 @@ Pass `true` to render inline (flow) style instead, which collapses collections a
 
 renders `directories: [/.github/workflows, /.github/actions/setup-env]`.
 
+## Template Comments
+
+Templates can put Jinja block tags on `# template-files-<tag>` comment lines to
+keep the source valid YAML. After rendering, the action removes lines containing
+only these markers, such as `# template-files-if` or `# template-files-endraw`.
+Ordinary comments, inline markers, and marker comments with additional text are
+preserved.
+
 ## Missing Sources
 
 A `src` that no longer exists upstream is treated as if it had `remove: true`: the

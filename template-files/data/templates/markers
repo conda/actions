@@ -1,0 +1,23 @@
+# statement tags
+
+# template-files-set [%- set value = "set" -%]
+
+# template-files-if [%- if value == "set" %]
+matched: [[ value ]]
+# template-files-elif [%- elif false %]
+unreachable
+# template-files-else [%- else %]
+unreachable
+# template-files-endif [%- endif %]
+
+# template-files-raw [%- raw %]
+[[ not templated ]]
+# template-files-endraw [%- endraw %]
+
+# an indented marker is removed too
+  # template-files-set
+
+# a marker with trailing text is preserved
+# template-files-if explanation
+
+# an ordinary comment is kept

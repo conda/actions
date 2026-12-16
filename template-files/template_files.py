@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections import defaultdict
@@ -46,6 +47,24 @@ if TYPE_CHECKING:
 
 INDENT = 4
 CONSOLE = Console(color_system="standard", width=100_000_000, record=True)
+
+# a rendered line that is only one or more `# template-files-<tag>` markers left
+# behind after Jinja consumes the block tags; matched per line so the whole line
+# (and its newline) is removed, while a marker with trailing text is preserved.
+# Multiple markers stack on one rendered line when adjacent source lines each
+# end their `[%- ... %]` tag with a `-`, which strips the newline between them.
+# `MULTILINE` makes `^` match the start of every line rather than only the first.
+TEMPLATE_MARKER = re.compile(
+    r"""
+    ^[ \t]*                           # leading indentation
+    (?:                               # one or more stacked markers
+        \#[ \t]*template-files-[a-z]+
+        [ \t]*                        # optional whitespace between markers
+    )+
+    (?:\r?\n|\Z)                      # end of the line, or end of file
+    """,
+    flags=re.VERBOSE | re.MULTILINE,
+)
 
 
 def print(renderable, *, indent: int = 0, console: Console = CONSOLE, **kwargs) -> None:
@@ -461,8 +480,10 @@ def template_file(
     with env.audit(upstream_repo.full_name, src, dst) as (stubs, variables):
         try:
             template = env.from_string(content)
+            rendered = template.render(**{**context, **standard_context})
+            rendered = TEMPLATE_MARKER.sub("", rendered)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(template.render(**{**context, **standard_context}))
+            dst.write_text(rendered)
         except Exception as err:
             # Exception: catch all errors whether they are Jinja2 or Python errors
             perror(f"* :cross_mark: Failed to template `{src}`: {err}", indent=INDENT)

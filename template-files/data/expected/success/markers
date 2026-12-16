@@ -1,0 +1,12 @@
+# statement tags
+
+matched: set
+
+[[ not templated ]]
+
+# an indented marker is removed too
+
+# a marker with trailing text is preserved
+# template-files-if explanation
+
+# an ordinary comment is kept
