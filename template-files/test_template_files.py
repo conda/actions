@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from argparse import ArgumentTypeError, Namespace
 from contextlib import nullcontext
@@ -16,6 +17,7 @@ from jinja2.exceptions import TemplateNotFound
 from jinja2.loaders import FileSystemLoader
 from jinja2.runtime import DebugUndefined, StrictUndefined, Undefined
 from jinja2.utils import missing
+from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 from rich.console import Console
 from rich.measure import Measurement
@@ -54,6 +56,7 @@ if TYPE_CHECKING:
 ON_LINUX: Final = sys.platform == "linux"
 DATA: Final = Path(__file__).parent / "data"
 CONFIGS: Final = DATA / "configs"
+SCHEMA: Final = Path(__file__).parent / "config.schema.json"
 EXPECTED: Final = DATA / "expected"
 TEMPLATES: Final = DATA / "templates"
 UPSTREAM: Final = DATA / "upstream"
@@ -369,7 +372,35 @@ def test_parse_args(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
 )
 def test_read_config(path: Path, raises: bool) -> None:
     with pytest.raises(ValidationError) if raises else nullcontext():
-        assert read_config(path)
+        assert isinstance(read_config(path), list)
+
+
+def test_read_config_documents(tmp_path: Path) -> None:
+    """Each YAML document is returned in order, without merging."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        "# yaml-language-server: $schema=./a.json\n"
+        "org/one:\n"
+        "  - a\n"
+        "---\n"
+        "org/two:\n"
+        "  - b\n"
+        "  - c\n"
+    )
+    assert read_config(config_path) == [{"org/one": ["a"]}, {"org/two": ["b", "c"]}]
+
+
+def test_config_schema_configs() -> None:
+    """The generic schema accepts the fixtures whose failures happen at sync time."""
+    validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
+
+    for directory in ("valid", "inconsistent"):
+        for path in (CONFIGS / directory).iterdir():
+            assert validator.is_valid(yamlrocks.loads(path.read_bytes())), path
+
+    # all `invalid` fixtures fail the generic schema
+    for path in (CONFIGS / "invalid").iterdir():
+        assert not validator.is_valid(yamlrocks.loads(path.read_bytes())), path
 
 
 @pytest.mark.parametrize(
@@ -715,9 +746,9 @@ def test_iterate_config(
     ]
 
     # obsolete entries are gone, everything else (including comments) is kept
-    assert read_config(config_path) == {
-        ".upstream": [{"src": "keep", "dst": "keep.txt"}]
-    }
+    assert read_config(config_path) == [
+        {".upstream": [{"src": "keep", "dst": "keep.txt"}]}
+    ]
     config_text = config_path.read_text()
     assert config_text.startswith("# leading comment\n")
     assert "keep this entry" in config_text
@@ -728,6 +759,89 @@ def test_iterate_config(
     assert "already removed" in stdout
     assert "Removed obsolete entries" in stdout
     assert not stderr
+
+
+def test_iterate_config_multiple_documents(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "one").write_text("one")
+    (upstream / "two").write_text("two")
+
+    # sections are separate documents, applied sequentially
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        "# yaml-language-server: $schema=one.json\n"
+        ".upstream:\n"
+        "  - src: one\n"
+        "    dst: one.txt\n"
+        "---\n"
+        "# yaml-language-server: $schema=two.json\n"
+        ".upstream:\n"
+        "  - src: two\n"
+        "    dst: two.txt\n"
+        "  # source was retired upstream, dropped from its own document\n"
+        "  - src: missing\n"
+        "    dst: retired.txt\n"
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+    assert (tmp_path / "one.txt").read_text() == "one"
+    assert (tmp_path / "two.txt").read_text() == "two"
+    assert removals == [(Path("retired.txt"), "missing")]
+
+    # each document keeps its own comment block and separator
+    assert read_config(config_path) == [
+        {".upstream": [{"src": "one", "dst": "one.txt"}]},
+        {".upstream": [{"src": "two", "dst": "two.txt"}]},
+    ]
+    config_text = config_path.read_text()
+    assert "---" in config_text
+    assert "one.json" in config_text
+    assert "two.json" in config_text
+
+    stdout, stderr = capsys.readouterr()
+    assert "Upstream `.upstream` is used more than once" in stdout
+    assert not stderr
+
+
+def test_iterate_config_duplicate_destination(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "one").write_text("one")
+    (other := tmp_path / ".other").mkdir()
+    (other / "two").write_text("two")
+
+    # two upstreams target the same destination, the later one wins
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        ".upstream:\n"
+        "  - src: one\n"
+        "    dst: shared.txt\n"
+        ".other:\n"
+        "  - src: two\n"
+        "    dst: shared.txt\n"
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, _ = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+    assert (tmp_path / "shared.txt").read_text() == "two"
+    stdout, _ = capsys.readouterr()
+    assert "Destination `shared.txt` is used more than once" in stdout
 
 
 def test_iterate_config_fetch_error(
