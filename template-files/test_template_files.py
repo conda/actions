@@ -269,6 +269,39 @@ def test_AuditEnvironment_dedent() -> None:
     assert template.render(value="") == ""
 
 
+def test_AuditEnvironment_toyaml() -> None:
+    environment = AuditEnvironment()
+    template = environment.from_string("{{ value | toyaml }}")
+    # block style by default; quoting is only inserted when YAML would
+    # otherwise change the value
+    assert template.render(value=["/a", "/b"]) == "- /a\n- /b"
+    assert template.render(value=["true"]) == "- 'true'"
+    assert template.render(value=[""]) == "- ''"
+    assert template.render(value=[]) == "[]"
+    assert template.render(value="conda") == "conda"
+    # multi-line strings render as block scalars
+    assert (
+        template.render(value="docs/**\nnews/TEMPLATE")
+        == "|-\n  docs/**\n  news/TEMPLATE"
+    )
+    assert (
+        template.render(value={"exclude": "docs/**\nnews/TEMPLATE"})
+        == "exclude: |-\n  docs/**\n  news/TEMPLATE"
+    )
+
+
+def test_AuditEnvironment_toyaml_flow() -> None:
+    environment = AuditEnvironment()
+    template = environment.from_string("{{ value | toyaml(true) }}")
+    # flow=True inlines collections and multi-line strings
+    assert template.render(value=["/a", "/b"]) == "[/a, /b]"
+    assert template.render(value={"exclude": "/x"}) == "{exclude: /x}"
+    assert (
+        template.render(value="docs/**\nnews/TEMPLATE") == '"docs/**\\nnews/TEMPLATE"'
+    )
+    assert template.render(value="true") == "'true'"
+
+
 def test_validate_file(tmp_path: Path) -> None:
     # directory
     with pytest.raises(ArgumentTypeError, match=r"not a valid file"):

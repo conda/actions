@@ -30,7 +30,7 @@ from wrapt import ObjectProxy
 
 if TYPE_CHECKING:
     import weakref
-    from collections.abc import Iterator, MutableMapping, Sequence
+    from collections.abc import Generator, MutableMapping, Sequence
     from typing import Any
 
     from github.Repository import Repository
@@ -220,6 +220,21 @@ class AuditContext(Context):
         return value
 
 
+def toyaml(value: Any, flow: bool = False) -> str:
+    # single quotes so output matches the formatting used by the repositories'
+    # pre-commit hooks; block style keeps multi-line strings and collections
+    # readable, and flow=True collapses them onto one line instead
+    option = yamlrocks.OPT_SINGLE_QUOTES
+    if flow:
+        option |= yamlrocks.OPT_FLOW_STYLE
+    # a bare scalar ignores the flow option, so force inline style by dumping it
+    # as a single-item list and stripping the surrounding brackets
+    if flow and isinstance(value, str):
+        rendered = yamlrocks.dumps([value], option=option, width=10**9).decode()
+        return rendered.strip()[1:-1]
+    return yamlrocks.dumps(value, option=option, width=10**9).decode().strip()
+
+
 class AuditEnvironment(Environment):
     current: tuple[str, str, str] | None = None
     stubs: dict[AuditCurrent, AuditCounter]
@@ -231,6 +246,7 @@ class AuditEnvironment(Environment):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.filters["dedent"] = dedent
+        self.filters["toyaml"] = toyaml
         self.stubs = defaultdict(lambda: defaultdict(int))
         self.variables = defaultdict(dict)
         self.cache = AuditStubs(self, self.cache)
@@ -238,13 +254,13 @@ class AuditEnvironment(Environment):
     @contextmanager
     def audit(
         self, file: str, src: str, dst: str
-    ) -> Iterator[tuple[AuditCounter, AuditRegister]]:
+    ) -> Generator[tuple[AuditCounter, AuditRegister], None, None]:
         class AuditUndefined(Undefined):
             # this is used to distinguish between optional and missing context values
-            def __str__(slf) -> str:
+            def __str__(_self) -> str:
                 # only store undefined variables, ignore missing attributes/elements
-                if slf._undefined_obj is missing and self.current:
-                    self.variables[self.current][slf._undefined_name] = slf
+                if _self._undefined_obj is missing and self.current:
+                    self.variables[self.current][_self._undefined_name] = _self
                 return super().__str__()
 
         stored_undefined = self.undefined

@@ -59,7 +59,7 @@ user/repo:
 
 ## Template Filters
 
-Templates have access to the [Jinja filters](https://jinja.palletsprojects.com/en/stable/templates/#builtin-filters) plus `dedent` (the standard library's [`textwrap.dedent`](https://docs.python.org/3/library/textwrap.html#textwrap.dedent)), which removes the indentation common to every line:
+Templates have access to the [Jinja filters](https://jinja.palletsprojects.com/en/stable/templates/#builtin-filters) plus `dedent` (the standard library's [`textwrap.dedent`](https://docs.python.org/3/library/textwrap.html#textwrap.dedent)), which removes the indentation common to every line, and `toyaml`, which renders a value as single-quoted YAML:
 
 ```jinja
 [% set fragment %][% include 'fragment.yml' ignore missing %][% endset -%]
@@ -67,6 +67,75 @@ Templates have access to the [Jinja filters](https://jinja.palletsprojects.com/e
 ```
 
 This lets a fragment be written as standalone YAML and still be indented for its destination.
+
+`toyaml` renders a value in block style and only inserts quotes when YAML would otherwise change it, so rendered output stays stable under the single-quote formatting used by most repositories' pre-commit hooks.
+
+<table>
+<tr>
+<th>Jinja</th>
+<th>Rendered</th>
+</tr>
+<tr>
+<td>
+
+```jinja
+[[ "string" | toyaml ]]
+```
+
+</td>
+<td>
+
+```yaml
+string
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```jinja
+exclude: [[ exclude | toyaml ]]
+```
+
+</td>
+<td>
+
+```yaml
+exclude: |-
+  docs/**
+  news/TEMPLATE
+```
+
+</td>
+</tr>
+<tr>
+<td>
+
+```jinja
+directories:[[ "\n" + (directories | toyaml | indent(2, first=true)) ]]
+```
+
+</td>
+<td>
+
+```yaml
+directories:
+  - /.github/workflows
+  - /.github/actions/setup-env
+```
+
+</td>
+</tr>
+</table>
+
+Pass `true` to render inline (flow) style instead, which collapses collections and multi-line strings onto one line:
+
+```jinja
+    directories: [[ directories | toyaml(true) ]]
+```
+
+renders `directories: [/.github/workflows, /.github/actions/setup-env]`.
 
 ## Template Comments
 
