@@ -42,7 +42,7 @@ runs:
 
     # commit status → pending
     - name: Set commit status with pending
-      uses: conda/actions/set-commit-status@e47a3c22ddf7ae5319296515721032ece76b15a7 # v26.12.0
+      uses: conda/actions/set-commit-status@b7c0b60bd19b5f2b45d1c451cab97d3489f717eb # v26.12.1
       with:
         token: ${{ inputs.token }}
         context: CLA check
@@ -188,7 +188,7 @@ runs:
     # commit status → error
     - name: Set commit status to error
       if: steps.metadata.outputs.has_signed == 'false'
-      uses: conda/actions/set-commit-status@e47a3c22ddf7ae5319296515721032ece76b15a7 # v26.12.0
+      uses: conda/actions/set-commit-status@b7c0b60bd19b5f2b45d1c451cab97d3489f717eb # v26.12.1
       with:
         token: ${{ inputs.token }}
         context: CLA check
@@ -199,7 +199,7 @@ runs:
     # commit status → success
     - name: Set commit status to success
       if: steps.metadata.outputs.has_signed == 'true'
-      uses: conda/actions/set-commit-status@e47a3c22ddf7ae5319296515721032ece76b15a7 # v26.12.0
+      uses: conda/actions/set-commit-status@b7c0b60bd19b5f2b45d1c451cab97d3489f717eb # v26.12.1
       with:
         token: ${{ inputs.token }}
         context: CLA check
