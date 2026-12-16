@@ -317,14 +317,21 @@ def parse_args(args: Sequence[str] | None = None) -> Namespace:
     return parser.parse_args(args)
 
 
-def read_config(config: Path) -> list[dict]:
-    # read and validate configuration file, one mapping per YAML document
+def read_config(config: Path) -> list:
+    # read once with round-trip, so later edits keep comments, one doc per document
     raw = config.read_bytes()
     schema = json.loads(CONFIG_SCHEMA.read_text())
-    # an empty file has no documents, but still has to be a valid configuration
-    documents = yamlrocks.loads_all(raw) or [None]
-    for document in documents:
-        validate(document, schema=schema)
+    documents = [
+        yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP)
+        for part in split_documents(raw)
+        if part.strip()
+    ]
+    # a file with no documents is still not a valid configuration
+    for document in documents or [None]:
+        validate(
+            None if document is None else document.to_dict(),
+            schema=schema,
+        )
     return documents
 
 
@@ -333,26 +340,15 @@ def split_documents(raw: bytes) -> list[bytes]:
     return raw.split(DOCUMENT_SEPARATOR)
 
 
-def update_config(config_path: Path, obsolete: list[tuple[int, str, int]]) -> int:
+def _as_mapping(document) -> dict:
+    # a plain mapping for reading; round-trip documents expose `to_dict`
+    return document if isinstance(document, dict) else document.to_dict()
+
+
+def update_config(config_path: Path, documents: list, obsolete: list) -> int:
     """Drop obsolete entries from the configuration, preserving comments."""
     if not obsolete:
         return 0
-
-    # regular loads do not preserve comments, so use a round-trip load
-    try:
-        raw = config_path.read_bytes()
-        documents = [
-            yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP)
-            for part in split_documents(raw)
-        ]
-    except OSError as err:
-        # OSError: configuration is not readable
-        perror(f"* :cross_mark: Failed to read `{config_path}`: {err}")
-        return 1
-    except yamlrocks.YAMLRocksError as err:
-        # YAMLRocksError: configuration is not valid YAML
-        perror(f"* :cross_mark: Failed to parse `{config_path}`: {err}")
-        return 1
 
     try:
         # remove in reverse order so the indices of earlier entries remain valid
@@ -543,7 +539,7 @@ class LocalRepository:
 
 def iterate_config(
     config_path: Path,
-    documents: list[dict],
+    documents: list,
     gh: Github,
     env: Environment,
     current_repo: Repository,
@@ -554,8 +550,9 @@ def iterate_config(
     removals: list[Removal] = []
     seen_upstreams: set[str] = set()
     seen_destinations: set[str] = set()
-    for document_index, config in enumerate(documents):
-        for upstream_name, files in config.items():
+    for document_index, document in enumerate(documents):
+        # read a plain mapping; `documents` stays editable for `update_config`
+        for upstream_name, files in _as_mapping(document).items():
             if upstream_name in seen_upstreams:
                 warning = f"Upstream `{upstream_name}` is used more than once"
                 print(f"* :warning-emoji: {warning}", indent=INDENT)
@@ -605,7 +602,7 @@ def iterate_config(
                     removals.append((dst, src))
                 errors += file_errors
 
-    errors += update_config(config_path, obsolete)
+    errors += update_config(config_path, documents, obsolete)
     return errors, removals
 
 

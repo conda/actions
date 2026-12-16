@@ -387,7 +387,10 @@ def test_read_config_documents(tmp_path: Path) -> None:
         "  - b\n"
         "  - c\n"
     )
-    assert read_config(config_path) == [{"org/one": ["a"]}, {"org/two": ["b", "c"]}]
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
+        {"org/one": ["a"]},
+        {"org/two": ["b", "c"]},
+    ]
 
 
 def test_config_schema_configs() -> None:
@@ -683,7 +686,8 @@ def test_update_config_anchor(tmp_path: Path, capsys: CaptureFixture) -> None:
     config_path.write_text(original)
 
     # dropping an anchor that is still referenced must not corrupt the config
-    assert update_config(config_path, [(".upstream", 0)]) == 1
+    documents = read_config(config_path)
+    assert update_config(config_path, documents, [(0, ".upstream", 0)]) == 1
     assert config_path.read_text() == original
     _, stderr = capsys.readouterr()
     assert "anchor" in stderr
@@ -694,10 +698,10 @@ def test_update_config_invalid_yaml(tmp_path: Path, capsys: CaptureFixture) -> N
     original = "a: [unclosed\n"
     config_path.write_text(original)
 
-    assert update_config(config_path, [("a", 0)]) == 1
+    # parsing now happens once in `read_config`
+    with pytest.raises(yamlrocks.YAMLRocksError):
+        read_config(config_path)
     assert config_path.read_text() == original
-    _, stderr = capsys.readouterr()
-    assert "Failed to parse" in stderr
 
 
 def test_iterate_config(
@@ -746,7 +750,7 @@ def test_iterate_config(
     ]
 
     # obsolete entries are gone, everything else (including comments) is kept
-    assert read_config(config_path) == [
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
         {".upstream": [{"src": "keep", "dst": "keep.txt"}]}
     ]
     config_text = config_path.read_text()
@@ -798,7 +802,7 @@ def test_iterate_config_multiple_documents(
     assert removals == [(Path("retired.txt"), "missing")]
 
     # each document keeps its own comment block and separator
-    assert read_config(config_path) == [
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
         {".upstream": [{"src": "one", "dst": "one.txt"}]},
         {".upstream": [{"src": "two", "dst": "two.txt"}]},
     ]
