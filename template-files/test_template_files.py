@@ -375,22 +375,68 @@ def test_read_config(path: Path, raises: bool) -> None:
         assert isinstance(read_config(path), list)
 
 
-def test_read_config_documents(tmp_path: Path) -> None:
+def test_read_config_documents() -> None:
     """Each YAML document is returned in order, without merging."""
-    config_path = tmp_path / "config.yml"
-    config_path.write_text(
-        "# yaml-language-server: $schema=./a.json\n"
-        "org/one:\n"
-        "  - a\n"
-        "---\n"
-        "org/two:\n"
-        "  - b\n"
-        "  - c\n"
-    )
-    assert [doc.to_dict() for doc in read_config(config_path)] == [
-        {"org/one": ["a"]},
-        {"org/two": ["b", "c"]},
+    documents = read_config(CONFIGS / "valid/documents.yml")
+    assert [doc.to_dict() for doc in documents] == [
+        {"org/one": [{"src": "path/to/file", "dst": "path/to/file"}]},
+        {
+            "org/two": [
+                {
+                    "src": "path/to/other",
+                    "dst": "path/to/other",
+                    "with": {"variable": "value"},
+                }
+            ]
+        },
     ]
+
+
+@pytest.mark.parametrize(
+    "content,documents",
+    [
+        pytest.param(
+            "a/b:\n  - x\n---\nc/d:\n  - y\n",
+            [{"a/b": ["x"]}, {"c/d": ["y"]}],
+            id="two-documents",
+        ),
+        # empty documents and redundant separators are dropped
+        pytest.param(
+            "a/b:\n  - x\n---\n---\nc/d:\n  - y\n",
+            [{"a/b": ["x"]}, {"c/d": ["y"]}],
+            id="empty-between",
+        ),
+        pytest.param(
+            "---\na/b:\n  - x\n",
+            [{"a/b": ["x"]}],
+            id="leading-separator",
+        ),
+        pytest.param(
+            "a/b:\n  - x\n---\n",
+            [{"a/b": ["x"]}],
+            id="trailing-separator",
+        ),
+    ],
+    ids=ids,
+)
+def test_read_config_corner_cases(tmp_path: Path, content: str, documents: list):
+    """Handle empty documents and stray separators."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(content)
+    assert [doc.to_dict() for doc in read_config(config_path)] == documents
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", "# only a comment\n", "---\n", "---\n---\n"],
+    ids=["empty", "comment-only", "separator-only", "two-separators"],
+)
+def test_read_config_no_documents(tmp_path: Path, content: str) -> None:
+    """A file without a usable document is not a valid configuration."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(content)
+    with pytest.raises(ValidationError):
+        read_config(config_path)
 
 
 def test_config_schema_configs() -> None:

@@ -1,0 +1,10 @@
+# Each YAML document is a separate section, applied in order; a later one wins.
+org/one:
+  - src: path/to/file
+    dst: path/to/file
+---
+org/two:
+  - src: path/to/other
+    dst: path/to/other
+    with:
+      variable: value
