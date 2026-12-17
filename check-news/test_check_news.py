@@ -224,6 +224,79 @@ def test_check_news_requires_matching_pr_number(
     fragment = news / "456-fix"
     fragment.write_text("### Bug fixes\n\n* Fix the thing. (#456)\n", encoding="utf-8")
 
-    message = "expected the filename or contents to mention PR #123"
+    message = "none of the changed news fragments mention PR #123"
     with pytest.raises(ActionError, match=message):
         check_news(args(changed_file=[str(fragment.relative_to(tmp_path))]))
+
+
+def test_check_news_pr_number_in_any_fragment_passes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    write_event(tmp_path, monkeypatch, number=248)
+    news = tmp_path / "news"
+    news.mkdir()
+    renamed = news / "248-py-rattler-029"
+    renamed.write_text("### Bug fixes\n\n* Bump to 0.29. (#248)\n", encoding="utf-8")
+    other = news / "456-other"
+    other.write_text("### Docs\n\n* Document it. (#456)\n", encoding="utf-8")
+
+    check_news(
+        args(
+            changed_file=[
+                str(renamed.relative_to(tmp_path)),
+                str(other.relative_to(tmp_path)),
+            ]
+        )
+    )
+
+
+def test_check_news_requires_pr_number_in_some_fragment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    write_event(tmp_path, monkeypatch, number=123)
+    news = tmp_path / "news"
+    news.mkdir()
+    first = news / "456-fix"
+    first.write_text("### Bug fixes\n\n* Fix the thing. (#456)\n", encoding="utf-8")
+    second = news / "789-docs"
+    second.write_text("### Docs\n\n* Document it. (#789)\n", encoding="utf-8")
+
+    message = "none of the changed news fragments mention PR #123"
+    with pytest.raises(ActionError, match=message):
+        check_news(
+            args(
+                changed_file=[
+                    str(first.relative_to(tmp_path)),
+                    str(second.relative_to(tmp_path)),
+                ]
+            )
+        )
+
+
+def test_check_news_structural_errors_still_fail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    write_event(tmp_path, monkeypatch, number=123)
+    news = tmp_path / "news"
+    news.mkdir()
+    fragment = news / "123-fix"
+    fragment.write_text("### Bug fixes\n\n* Fix the thing. (#123)\n", encoding="utf-8")
+    placeholder = news / "456-empty"
+    placeholder.write_text(TEMPLATE, encoding="utf-8")
+
+    message = "no real news items found"
+    with pytest.raises(ActionError, match=message):
+        check_news(
+            args(
+                changed_file=[
+                    str(fragment.relative_to(tmp_path)),
+                    str(placeholder.relative_to(tmp_path)),
+                ]
+            )
+        )

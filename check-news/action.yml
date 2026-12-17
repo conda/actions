@@ -9,7 +9,7 @@ inputs:
     description: Label that marks a pull request as not needing a news fragment.
     default: no-news
   require-pr-number:
-    description: Require the PR number in the news fragment filename or contents.
+    description: Require the PR number in at least one changed news fragment.
     default: 'true'
   news-directory:
     description: Directory containing news fragments.
