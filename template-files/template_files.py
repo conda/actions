@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -47,6 +48,10 @@ if TYPE_CHECKING:
 
 INDENT = 4
 CONSOLE = Console(color_system="standard", width=100_000_000, record=True)
+# schema for the configuration file shipped alongside this action
+CONFIG_SCHEMA = Path(__file__).parent / "config.schema.json"
+# documents are separated by a line with only `---`, kept so updates stay in place
+DOCUMENT_SEPARATOR = b"\n---\n"
 
 # a rendered line that is only one or more `# template-files-<tag>` markers left
 # behind after Jinja consumes the block tags; matched per line so the whole line
@@ -312,75 +317,51 @@ def parse_args(args: Sequence[str] | None = None) -> Namespace:
     return parser.parse_args(args)
 
 
-def read_config(config: Path) -> dict:
-    # read and validate configuration file
-    config = yamlrocks.loads(config.read_bytes())
-    validate(
-        config,
-        schema={
-            "type": "object",
-            "patternProperties": {
-                # GitHub repository name or local directory
-                r"\w+/\w+|\..+": {
-                    "type": "array",
-                    "items": {
-                        "type": ["string", "object"],
-                        "minLength": 1,
-                        "properties": {
-                            "src": {"type": "string"},
-                            "dst": {"type": "string"},
-                            "remove": {"type": "boolean"},
-                            "with": {
-                                "type": "object",
-                                "patternProperties": {
-                                    r"\w+": {
-                                        "type": [
-                                            "string",
-                                            "number",
-                                            "boolean",
-                                            "object",
-                                            "array",
-                                            "null",
-                                        ],
-                                    },
-                                },
-                            },
-                        },
-                    },
-                }
-            },
-        },
-    )
-    return config
+def read_config(config: Path) -> list:
+    # read once with round-trip, so later edits keep comments, one doc per document
+    raw = config.read_bytes()
+    schema = json.loads(CONFIG_SCHEMA.read_text())
+    documents = [
+        yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP)
+        for part in split_documents(raw)
+        if part.strip()
+    ]
+    # a file with no documents is still not a valid configuration
+    for document in documents or [None]:
+        validate(
+            None if document is None else document.to_dict(),
+            schema=schema,
+        )
+    return documents
 
 
-def update_config(config_path: Path, obsolete: list[tuple[str, int]]) -> int:
+def split_documents(raw: bytes) -> list[bytes]:
+    """Split a YAML stream into per-document slices, keeping their separators."""
+    return raw.split(DOCUMENT_SEPARATOR)
+
+
+def _as_mapping(document) -> dict:
+    # a plain mapping for reading; round-trip documents expose `to_dict`
+    return document if isinstance(document, dict) else document.to_dict()
+
+
+def update_config(config_path: Path, documents: list, obsolete: list) -> int:
     """Drop obsolete entries from the configuration, preserving comments."""
     if not obsolete:
         return 0
 
-    # regular loads do not preserve comments, so use a round-trip load
-    try:
-        config = yamlrocks.loads(
-            config_path.read_bytes(), option=yamlrocks.OPT_ROUND_TRIP
-        )
-    except OSError as err:
-        # OSError: configuration is not readable
-        perror(f"* :cross_mark: Failed to read `{config_path}`: {err}")
-        return 1
-    except yamlrocks.YAMLRocksError as err:
-        # YAMLRocksError: configuration is not valid YAML
-        perror(f"* :cross_mark: Failed to parse `{config_path}`: {err}")
-        return 1
-
     try:
         # remove in reverse order so the indices of earlier entries remain valid
-        for upstream_name, index in sorted(obsolete, reverse=True):
+        for document, upstream_name, index in sorted(obsolete, reverse=True):
+            config = documents[document]
             del config[upstream_name][index]
             if not config[upstream_name]:
                 del config[upstream_name]
 
-        config_path.write_bytes(config.to_yaml())
+        # keep the separators so the number of documents stays the same
+        config_path.write_bytes(
+            DOCUMENT_SEPARATOR.join(document.to_yaml() for document in documents)
+        )
     except (OSError, ValueError) as err:
         # OSError: configuration is not writable
         # ValueError: rewrite would corrupt the document, e.g. removing an anchor
@@ -558,52 +539,70 @@ class LocalRepository:
 
 def iterate_config(
     config_path: Path,
-    config: dict,
+    documents: list,
     gh: Github,
     env: Environment,
     current_repo: Repository,
 ) -> tuple[int, list[Removal]]:
-    # iterate over configuration and template files
+    # process documents in order; sections are applied sequentially, later ones win
     errors = 0
-    obsolete: list[tuple[str, int]] = []
+    obsolete: list[tuple[int, str, int]] = []
     removals: list[Removal] = []
-    for upstream_name, files in config.items():
-        try:
-            if upstream_name.startswith("."):
-                upstream_repo = LocalRepository(config_path.parent / upstream_name)
-            else:
-                upstream_repo = gh.get_repo(upstream_name)
-        except (UnknownObjectException, FileNotFoundError) as err:
-            # UnknownObjectException: repository does not exist
-            # FileNotFoundError: path does not exist
-            perror(f"* :cross_mark: Failed to fetch `{upstream_name}`: {err}")
-            errors += 1
-            continue
-        else:
-            print(f"* :arrows_counterclockwise: Fetching files from `{upstream_name}`")
+    seen_upstreams: set[str] = set()
+    seen_destinations: set[str] = set()
+    for document_index, document in enumerate(documents):
+        # read a plain mapping; `documents` stays editable for `update_config`
+        for upstream_name, files in _as_mapping(document).items():
+            if upstream_name in seen_upstreams:
+                warning = f"Upstream `{upstream_name}` is used more than once"
+                print(f"* :warning-emoji: {warning}", indent=INDENT)
+            seen_upstreams.add(upstream_name)
 
-        for index, file in enumerate(files):
             try:
-                # parse/standardize configuration
-                src, dst, remove, context = parse_config(file)
-            except ActionError:
+                if upstream_name.startswith("."):
+                    upstream_repo = LocalRepository(config_path.parent / upstream_name)
+                else:
+                    upstream_repo = gh.get_repo(upstream_name)
+            except (UnknownObjectException, FileNotFoundError) as err:
+                # UnknownObjectException: repository does not exist
+                # FileNotFoundError: path does not exist
+                perror(f"* :cross_mark: Failed to fetch `{upstream_name}`: {err}")
                 errors += 1
                 continue
-
-            if remove:
-                file_errors = remove_file(dst)
-                file_obsolete = not file_errors
-                src = None  # explicit removal: no missing source to report
             else:
-                file_errors, file_obsolete = template_file(
-                    env, current_repo, upstream_repo, src, dst, context
+                print(
+                    f"* :arrows_counterclockwise: Fetching files from `{upstream_name}`"
                 )
-            if file_obsolete:
-                obsolete.append((upstream_name, index))
-                removals.append((dst, src))
-            errors += file_errors
 
-    errors += update_config(config_path, obsolete)
+            for index, file in enumerate(files):
+                try:
+                    # parse/standardize configuration
+                    src, dst, remove, context = parse_config(file)
+                except ActionError:
+                    errors += 1
+                    continue
+
+                if str(dst) in seen_destinations:
+                    print(
+                        f"* :warning-emoji: Destination `{dst}` is used more than once",
+                        indent=INDENT,
+                    )
+                seen_destinations.add(str(dst))
+
+                if remove:
+                    file_errors = remove_file(dst)
+                    file_obsolete = not file_errors
+                    src = None  # explicit removal: no missing source to report
+                else:
+                    file_errors, file_obsolete = template_file(
+                        env, current_repo, upstream_repo, src, dst, context
+                    )
+                if file_obsolete:
+                    obsolete.append((document_index, upstream_name, index))
+                    removals.append((dst, src))
+                errors += file_errors
+
+    errors += update_config(config_path, documents, obsolete)
     return errors, removals
 
 

@@ -9,6 +9,8 @@ repos:
       # ensure syntaxes are valid
       - id: check-toml
       - id: check-yaml
+        # template configs may contain multiple YAML documents
+        args: [--multi]
         # list fragment included by templates/dependabot.yml
         exclude: ^\.github/template-files/templates/dependabot_extras\.yml$
       # catch git merge/rebase problems
@@ -49,6 +51,9 @@ repos:
         files: .*/action.(yml|yaml)$
       - id: check-github-workflows
       - id: check-dependabot
+      # verify the generic config schema itself
+      - id: check-metaschema
+        files: ^template-files/config\.schema\.json$
   - repo: https://github.com/codespell-project/codespell
     # see setup.cfg
     rev: 57b21406f092110c18776e39b0bda50d37c945c8  # frozen: v2.4.3
