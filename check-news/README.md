@@ -42,6 +42,10 @@ Supported headings are:
 
 Pull requests without a news fragment can use the `no-news` label.
 
+When `require-pr-number` is enabled (the default), at least one changed news
+fragment must mention the PR number in its filename or contents. Every changed
+fragment is also validated for sectioned news content.
+
 By default, these authors are exempt from the news check:
 
 - `pre-commit-ci[bot]`

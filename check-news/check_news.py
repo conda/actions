@@ -105,6 +105,8 @@ def check_news(args: Namespace) -> None:
     require_pr_number = parse_bool(args.require_pr_number)
     errors: list[str] = []
     checked = 0
+    checked_paths: list[Path] = []
+    mentions_pr = False
     for path in news_files:
         if not path.exists():
             errors.append(f"{path}: changed news fragment is missing from the checkout")
@@ -114,17 +116,20 @@ def check_news(args: Namespace) -> None:
         fragment = parse_sectioned_news(path, text)
         errors.extend(fragment.errors)
         checked += 1
+        checked_paths.append(path)
 
-        if require_pr_number:
-            if pr_number is None:
-                errors.append(
-                    "Could not determine the pull request number for validation."
-                )
-            elif not fragment_mentions_pr(path, text, pr_number):
-                errors.append(
-                    f"{path}: expected the filename or contents to mention "
-                    f"PR #{pr_number}"
-                )
+        if require_pr_number and fragment_mentions_pr(path, text, pr_number):
+            mentions_pr = True
+
+    if require_pr_number:
+        if pr_number is None:
+            errors.append("Could not determine the pull request number for validation.")
+        elif checked_paths and not mentions_pr:
+            files = ", ".join(str(path) for path in checked_paths)
+            errors.append(
+                f"none of the changed news fragments mention "
+                f"PR #{pr_number} (checked: {files})"
+            )
 
     if errors:
         raise ActionError("\n".join(errors))
