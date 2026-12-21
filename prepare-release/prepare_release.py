@@ -674,7 +674,7 @@ def create_or_update_pr(
             "--state",
             "open",
             "--json",
-            "number,url",
+            "number,url,title,body,baseRefName",
         ],
         capture=True,
         env=env,
@@ -682,25 +682,30 @@ def create_or_update_pr(
     prs = json.loads(existing)
 
     if prs:
-        number = str(prs[0]["number"])
-        run(
-            [
-                "gh",
-                "pr",
-                "edit",
-                number,
-                "--repo",
-                repository,
-                "--title",
-                title,
-                "--body",
-                body,
-                "--base",
-                base_branch,
-            ],
-            env=env,
-        )
-        return str(prs[0]["url"])
+        pr = prs[0]
+        if (
+            pr["title"] != title
+            or pr["body"] != body
+            or pr["baseRefName"] != base_branch
+        ):
+            run(
+                [
+                    "gh",
+                    "pr",
+                    "edit",
+                    str(pr["number"]),
+                    "--repo",
+                    repository,
+                    "--title",
+                    title,
+                    "--body",
+                    body,
+                    "--base",
+                    base_branch,
+                ],
+                env=env,
+            )
+        return str(pr["url"])
 
     return run(
         [

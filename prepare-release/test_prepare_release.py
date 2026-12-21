@@ -2014,7 +2014,22 @@ def test_create_or_update_pr_targets_release_branch(
             assert capture
             assert command[command.index("--head") + 1] == branch
             assert command[command.index("--state") + 1] == "open"
-            return json.dumps([{"number": 42, "url": url}] if existing else [])
+            assert command[command.index("--json") + 1] == (
+                "number,url,title,body,baseRefName"
+            )
+            return json.dumps(
+                [
+                    {
+                        "number": 42,
+                        "url": url,
+                        "title": "Old title",
+                        "body": "Old body",
+                        "baseRefName": base_branch,
+                    }
+                ]
+                if existing
+                else []
+            )
         if command[:3] == ["gh", "pr", "create"]:
             assert capture
             assert command[command.index("--head") + 1] == branch
@@ -2047,6 +2062,56 @@ def test_create_or_update_pr_targets_release_branch(
         "removes the consumed snippets."
     )
     assert os.environ["GH_TOKEN"] == "unrelated-token"
+
+
+def test_create_or_update_pr_skips_edit_when_up_to_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = "conda/conda-build"
+    branch = "release-notes-26.7.1"
+    base_branch = "26.7.x"
+    url = f"https://github.com/{repository}/pull/42"
+    calls: list[list[str]] = []
+
+    def fake_run(
+        command: list[str],
+        *,
+        capture: bool = False,
+        env: dict[str, str] | None = None,
+    ) -> str:
+        calls.append(command)
+        assert command[:3] == ["gh", "pr", "list"], (
+            "Existing up-to-date PR must not be edited"
+        )
+        return json.dumps(
+            [
+                {
+                    "number": 42,
+                    "url": url,
+                    "title": "Prepare release notes for 26.7.1",
+                    "body": (
+                        "Prepare release notes for `26.7.1`.\n\n"
+                        "This PR updates `CHANGELOG.md` from the news fragments and "
+                        "removes the consumed snippets."
+                    ),
+                    "baseRefName": base_branch,
+                }
+            ]
+        )
+
+    monkeypatch.setattr(prepare_release_module, "run", fake_run)
+
+    assert (
+        prepare_release_module.create_or_update_pr(
+            repository=repository,
+            branch=branch,
+            base_branch=base_branch,
+            version="26.7.1",
+            token="release-token",
+        )
+        == url
+    )
+    assert [command[2] for command in calls] == ["list"]
 
 
 @pytest.mark.parametrize(
