@@ -360,9 +360,13 @@ def update_config(config_path: Path, documents: list, obsolete: list) -> int:
             if not config[upstream_name]:
                 del config[upstream_name]
 
-        # keep the separators so the number of documents stays the same
+        # keep the separators so the number of documents stays the same; `to_yaml()`
+        # may end with a newline, so strip it here to avoid a blank line before `---`
         config_path.write_bytes(
-            DOCUMENT_SEPARATOR.join(document.to_yaml() for document in documents)
+            DOCUMENT_SEPARATOR.join(
+                document.to_yaml().rstrip(b"\n") for document in documents
+            )
+            + b"\n"
         )
     except (OSError, ValueError) as err:
         # OSError: configuration is not writable

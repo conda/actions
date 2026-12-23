@@ -753,6 +753,37 @@ def test_template_file_fetch_error(
     assert "Failed to fetch" in stderr
 
 
+def test_update_config_format(tmp_path: Path) -> None:
+    """Rewriting keeps one `---` line between documents and a final newline."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        "# header\n"
+        ".one:\n"
+        "  - src: keep\n"
+        "    dst: a\n"
+        "  - src: gone\n"
+        "    dst: b\n"
+        "---\n"
+        ".two:\n"
+        "  - src: keep\n"
+        "    dst: c\n"
+    )
+
+    documents = read_config(config_path)
+    # drop the second entry of the first document
+    assert update_config(config_path, documents, [(0, ".one", 1)]) == 0
+    assert config_path.read_text() == (
+        "# header\n"
+        ".one:\n"
+        "  - src: keep\n"
+        "    dst: a\n"
+        "---\n"
+        ".two:\n"
+        "  - src: keep\n"
+        "    dst: c\n"
+    )
+
+
 def test_update_config_anchor(tmp_path: Path, capsys: CaptureFixture) -> None:
     config_path = tmp_path / "config.yml"
     original = (
