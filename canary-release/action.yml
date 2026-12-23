@@ -100,7 +100,7 @@ runs:
         } >> "${GITHUB_OUTPUT}"
 
     - name: Create comment if there is no status update
-      uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
       if: inputs.comment-token != ''
       with:
         message: |
@@ -251,7 +251,7 @@ runs:
 
     - name: Leave comment after build
       if: inputs.comment-token != '' && success()
-      uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
       with:
         append: true
         message: |
@@ -260,7 +260,7 @@ runs:
 
     - name: Leave comment after build
       if: inputs.comment-token != '' && failure()
-      uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
       with:
         append: true
         message: |
