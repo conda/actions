@@ -439,6 +439,15 @@ def test_read_config_no_documents(tmp_path: Path, content: str) -> None:
         read_config(config_path)
 
 
+def test_read_config_header_comment(tmp_path: Path) -> None:
+    """A comment before the first separator is kept, not treated as an empty config."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text("# header comment\n---\na/b:\n  - x\n")
+    documents = read_config(config_path)
+    # the header chunk is preserved so rewrites keep the comment
+    assert [doc.to_dict() for doc in documents] == [[], {"a/b": ["x"]}]
+
+
 def test_config_schema_configs() -> None:
     """The generic schema accepts the fixtures whose failures happen at sync time."""
     validator = Draft202012Validator(json.loads(SCHEMA.read_text()))

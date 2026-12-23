@@ -321,17 +321,19 @@ def read_config(config: Path) -> list:
     # read once with round-trip, so later edits keep comments, one doc per document
     raw = config.read_bytes()
     schema = json.loads(CONFIG_SCHEMA.read_text())
+    # keep every chunk (includes comment-only/header chunks) so rewrites preserve them
     documents = [
         yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP)
         for part in split_documents(raw)
         if part.strip()
     ]
-    # a file with no documents is still not a valid configuration
-    for document in documents or [None]:
-        validate(
-            None if document is None else document.to_dict(),
-            schema=schema,
-        )
+    # a chunk without content (e.g. a header comment) is not an empty config
+    contents = [document for document in documents if _as_mapping(document)]
+    for document in contents:
+        validate(document.to_dict(), schema=schema)
+    # a file without a content document is still not a valid configuration
+    if not contents:
+        validate(None, schema=schema)
     return documents
 
 
