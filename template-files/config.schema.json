@@ -5,7 +5,7 @@
   "type": "object",
   "propertyNames": {
     "description": "Upstream repository (`owner/repo`) or local directory (e.g. `.github/template-files/upstream`).",
-    "pattern": "^\\w+/\\w+$|^\\..+$"
+    "pattern": "^[\\w.-]+/[\\w.-]+$|^\\..+$"
   },
   "additionalProperties": {
     "$ref": "#/$defs/files"

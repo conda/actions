@@ -453,6 +453,33 @@ def test_config_schema_configs() -> None:
 
 
 @pytest.mark.parametrize(
+    "upstream",
+    [
+        "conda/conda-build",
+        "conda/conda",
+        "conda/staged-recipes",
+        ".github/template-files",
+    ],
+    ids=["dash", "plain", "plain-dash", "local"],
+)
+def test_config_schema_upstream_names(upstream: str) -> None:
+    """Upstream names may contain dashes and dots (e.g. `conda/conda-build`)."""
+    validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
+    assert validator.is_valid({upstream: ["path/to/file"]})
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    ["conda", "owner/repo/extra", "spaces here/repo"],
+    ids=["no-slash", "too-many-slashes", "spaces"],
+)
+def test_config_schema_invalid_upstream_names(upstream: str) -> None:
+    """Reject names that are neither `owner/repo` nor a local directory."""
+    validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
+    assert not validator.is_valid({upstream: ["path/to/file"]})
+
+
+@pytest.mark.parametrize(
     "path,config,raises",
     [
         *[(path, None, False) for path in (CONFIGS / "valid").iterdir()],
