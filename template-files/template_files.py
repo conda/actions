@@ -50,8 +50,10 @@ INDENT = 4
 CONSOLE = Console(color_system="standard", width=100_000_000, record=True)
 # schema for the configuration file shipped alongside this action
 CONFIG_SCHEMA = Path(__file__).parent / "config.schema.json"
-# documents are separated by a line with only `---`, kept so updates stay in place
-DOCUMENT_SEPARATOR = b"\n---\n"
+# YAML document markers are only recognized at column 0; slices keep a `---`
+DOCUMENT_MARKER = re.compile(rb"^(?:---|\.\.\.)(?:[ \t]+(?:#.*)?)?$")
+# a slice of only a separator has no content or comments to preserve
+EMPTY_DOCUMENT_LINE = re.compile(rb"^---[ \t]*$")
 
 # a rendered line that is only one or more `# template-files-<tag>` markers left
 # behind after Jinja consumes the block tags; matched per line so the whole line
@@ -321,12 +323,20 @@ def read_config(config: Path) -> list:
     # read once with round-trip, so later edits keep comments, one doc per document
     raw = config.read_bytes()
     schema = json.loads(CONFIG_SCHEMA.read_text())
-    # keep every chunk (includes comment-only/header chunks) so rewrites preserve them
+    slices = [part for part in split_documents(raw) if part.strip()]
+    # keep comment-only/header slices so rewrites preserve them, but drop slices
+    # that are only bare separators (redundant `---` lines)
     documents = [
         yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP)
-        for part in split_documents(raw)
-        if part.strip()
+        for part in slices
+        if not all(
+            not line.strip() or EMPTY_DOCUMENT_LINE.match(line)
+            for line in part.splitlines()
+        )
     ]
+    # a file of only separators is still an empty configuration
+    if not documents and slices:
+        documents = [yamlrocks.loads(slices[0], option=yamlrocks.OPT_ROUND_TRIP)]
     # an empty chunk is an empty document ([]); anything else must be a mapping
     for document in documents:
         validate(document.to_dict(), schema=schema)
@@ -338,7 +348,20 @@ def read_config(config: Path) -> list:
 
 def split_documents(raw: bytes) -> list[bytes]:
     """Split a YAML stream into per-document slices, keeping their separators."""
-    return raw.split(DOCUMENT_SEPARATOR)
+    documents: list[bytes] = []
+    chunk: list[bytes] = []
+    for line in raw.splitlines(keepends=True):
+        content = line.rstrip(b"\r\n")
+        if DOCUMENT_MARKER.match(content):
+            if chunk:
+                documents.append(b"".join(chunk))
+            # normalize `...` to `---`; yamlrocks drops `...` when edited
+            chunk = [b"---" + line[3:] if content.startswith(b"...") else line]
+        else:
+            chunk.append(line)
+    if chunk:
+        documents.append(b"".join(chunk))
+    return documents
 
 
 def _as_mapping(document) -> dict:
@@ -361,13 +384,11 @@ def update_config(config_path: Path, documents: list, obsolete: list) -> int:
             if not config[upstream_name]:
                 del config[upstream_name]
 
-        # keep the separators so the number of documents stays the same; `to_yaml()`
-        # may end with a newline, so strip it here to avoid a blank line before `---`
+        # slices keep their own `---` markers and line endings, so concatenating the
+        # round-trip output preserves both; ensure the file ends with a newline
+        contents = b"".join(document.to_yaml() for document in documents)
         config_path.write_bytes(
-            DOCUMENT_SEPARATOR.join(
-                document.to_yaml().rstrip(b"\n") for document in documents
-            )
-            + b"\n"
+            contents if contents.endswith(b"\n") else contents + b"\n"
         )
     except (OSError, ValueError) as err:
         # OSError: configuration is not writable

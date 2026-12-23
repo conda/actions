@@ -24,7 +24,6 @@ from rich.measure import Measurement
 from rich.text import Text
 
 from template_files import (
-    DOCUMENT_SEPARATOR,
     ActionError,
     AuditContext,
     AuditEnvironment,
@@ -468,18 +467,65 @@ def test_read_config_rejects_sequence(tmp_path: Path) -> None:
 
 
 def test_split_documents() -> None:
-    """Documents are split on the separator, keeping their separators."""
-    assert split_documents(b"a/b:\n---\nc/d:\n") == [b"a/b:", b"c/d:\n"]
+    """Documents are split on separator lines, keeping their separators."""
+    assert split_documents(b"a/b:\n---\nc/d:\n") == [
+        b"a/b:\n",
+        b"---\nc/d:\n",
+    ]
+    assert split_documents(b"a/b:\n...\nc/d:\n") == [
+        b"a/b:\n",
+        b"---\nc/d:\n",
+    ]
     assert split_documents(b"a/b:\n") == [b"a/b:\n"]
 
 
-def test_split_documents_round_trip() -> None:
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(b"a/b:\n  - x\n---\nc/d:\n  - y\n", id="lf"),
+        pytest.param(
+            b"a/b:\n  - x\r\n--- # second\r\nc/d:\n  - y\r\n",
+            id="crlf-separator-comment",
+        ),
+    ],
+)
+def test_split_documents_round_trip(raw: bytes) -> None:
     """Splitting and re-joining multi-document content is lossless."""
-    raw = b"a/b:\n  - x\n---\nc/d:\n  - y\n"
     parts = split_documents(raw)
-    assert DOCUMENT_SEPARATOR.join(parts) == raw
+    assert b"".join(parts) == raw
     docs = [yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP) for part in parts]
     assert [doc.to_dict() for doc in docs] == [{"a/b": ["x"]}, {"c/d": ["y"]}]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"a/b:\n  - x\r\n---\r\nc/d:\n  - y\r\n", id="crlf"),
+        pytest.param(
+            b"a/b:\n  - x\n--- # second\nc/d:\n  - y\n", id="separator-comment"
+        ),
+        pytest.param(
+            b"a/b:\n  - x\n--- \nc/d:\n  - y\n", id="separator-trailing-space"
+        ),
+        pytest.param(b"a/b:\n  - x\n...\nc/d:\n  - y\n", id="end-marker"),
+    ],
+)
+def test_read_config_document_boundaries(tmp_path: Path, content: bytes) -> None:
+    """Separators with CRLF, comments, whitespace, or `...` split documents."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_bytes(content)
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
+        {"a/b": ["x"]},
+        {"c/d": ["y"]},
+    ]
+
+
+def test_config_schema_rejects_unknown_entry_key(tmp_path: Path) -> None:
+    """Unknown entry keys are typos, not extensions."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text("org/repo:\n  - src: x\n    dts: y\n")
+    with pytest.raises(ValidationError):
+        read_config(config_path)
 
 
 def test_config_schema_configs() -> None:
@@ -488,11 +534,15 @@ def test_config_schema_configs() -> None:
 
     for directory in ("valid", "inconsistent"):
         for path in (CONFIGS / directory).iterdir():
-            assert validator.is_valid(yamlrocks.loads(path.read_bytes())), path
+            documents = read_config(path)
+            assert documents, path
+            for document in documents:
+                assert validator.is_valid(document.to_dict()), path
 
     # all `invalid` fixtures fail the generic schema
     for path in (CONFIGS / "invalid").iterdir():
-        assert not validator.is_valid(yamlrocks.loads(path.read_bytes())), path
+        with pytest.raises(ValidationError):
+            read_config(path)
 
 
 @pytest.mark.parametrize(
@@ -815,6 +865,35 @@ def test_update_config_format(tmp_path: Path) -> None:
         ".two:\n"
         "  - src: keep\n"
         "    dst: c\n"
+    )
+
+
+def test_update_config_preserves_separator(tmp_path: Path) -> None:
+    """Rewriting keeps a separator comment and does not invent a blank line."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_bytes(
+        b".one:\n"
+        b"  - src: keep\n"
+        b"    dst: a\n"
+        b"  - src: gone\n"
+        b"    dst: b\n"
+        b"--- # second\n"
+        b".two:\n"
+        b"  - src: keep\n"
+        b"    dst: c\n"
+    )
+
+    documents = read_config(config_path)
+    # drop the second entry of the first document
+    assert update_config(config_path, documents, [(0, ".one", 1)]) == 0
+    assert config_path.read_bytes() == (
+        b".one:\n"
+        b"  - src: keep\n"
+        b"    dst: a\n"
+        b"--- # second\n"
+        b".two:\n"
+        b"  - src: keep\n"
+        b"    dst: c\n"
     )
 
 
