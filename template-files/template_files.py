@@ -327,12 +327,11 @@ def read_config(config: Path) -> list:
         for part in split_documents(raw)
         if part.strip()
     ]
-    # a chunk without content (e.g. a header comment) is not an empty config
-    contents = [document for document in documents if _as_mapping(document)]
-    for document in contents:
+    # an empty chunk is an empty document ([]); anything else must be a mapping
+    for document in documents:
         validate(document.to_dict(), schema=schema)
-    # a file without a content document is still not a valid configuration
-    if not contents:
+    # a file with no documents is still not a valid configuration
+    if not documents:
         validate(None, schema=schema)
     return documents
 
@@ -343,8 +342,10 @@ def split_documents(raw: bytes) -> list[bytes]:
 
 
 def _as_mapping(document) -> dict:
-    # a plain mapping for reading; round-trip documents expose `to_dict`
-    return document if isinstance(document, dict) else document.to_dict()
+    # a plain mapping for reading; round-trip documents expose `to_dict` and an
+    # empty document (`[]`) flattens to an empty mapping
+    mapping = document if isinstance(document, dict) else document.to_dict()
+    return mapping if isinstance(mapping, dict) else {}
 
 
 def update_config(config_path: Path, documents: list, obsolete: list) -> int:

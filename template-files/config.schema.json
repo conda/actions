@@ -2,15 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Template Files Configuration",
   "description": "Configuration for the conda/actions/template-files action. A repository that syncs templates can associate a detailed schema with its section using a `# yaml-language-server: $schema=...` modeline on that section's YAML document.",
-  "type": "object",
-  "propertyNames": {
-    "description": "Upstream repository (`owner/repo`) or local directory (e.g. `.github/template-files/upstream`).",
-    "pattern": "^[\\w.-]+/[\\w.-]+$|^\\..+$"
-  },
-  "additionalProperties": {
-    "$ref": "#/$defs/files"
-  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/document"
+    },
+    {
+      "type": "array",
+      "maxItems": 0
+    }
+  ],
   "$defs": {
+    "document": {
+      "type": "object",
+      "propertyNames": {
+        "description": "Upstream repository (`owner/repo`) or local directory (e.g. `.github/template-files/upstream`).",
+        "pattern": "^[\\w.-]+/[\\w.-]+$|^\\..+$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/files"
+      }
+    },
     "files": {
       "type": "array",
       "items": {

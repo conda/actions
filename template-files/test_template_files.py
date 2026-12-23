@@ -429,16 +429,25 @@ def test_read_config_corner_cases(tmp_path: Path, content: str, documents: list)
 
 
 @pytest.mark.parametrize(
-    "content",
-    ["", "# only a comment\n", "---\n", "---\n---\n"],
-    ids=["empty", "comment-only", "separator-only", "two-separators"],
+    "content,documents",
+    [
+        pytest.param("", None, id="empty"),
+        pytest.param("# only a comment\n", [[]], id="comment-only"),
+        pytest.param("---\n", [[]], id="separator-only"),
+        pytest.param("---\n---\n", [[]], id="two-separators"),
+    ],
 )
-def test_read_config_no_documents(tmp_path: Path, content: str) -> None:
-    """A file without a usable document is not a valid configuration."""
+def test_read_config_empty_documents(
+    tmp_path: Path, content: str, documents: list | None
+) -> None:
+    """Comment-only and separator-only chunks are empty documents; blank is not."""
     config_path = tmp_path / "config.yml"
     config_path.write_text(content)
-    with pytest.raises(ValidationError):
-        read_config(config_path)
+    if documents is None:
+        with pytest.raises(ValidationError):
+            read_config(config_path)
+    else:
+        assert [doc.to_dict() for doc in read_config(config_path)] == documents
 
 
 def test_read_config_header_comment(tmp_path: Path) -> None:
@@ -448,6 +457,14 @@ def test_read_config_header_comment(tmp_path: Path) -> None:
     documents = read_config(config_path)
     # the header chunk is preserved so rewrites keep the comment
     assert [doc.to_dict() for doc in documents] == [[], {"a/b": ["x"]}]
+
+
+def test_read_config_rejects_sequence(tmp_path: Path) -> None:
+    """A document that is a non-empty list is rejected, not silently ignored."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text("- a\n- b\n")
+    with pytest.raises(ValidationError):
+        read_config(config_path)
 
 
 def test_split_documents() -> None:
