@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from argparse import ArgumentTypeError, Namespace
 from contextlib import nullcontext
@@ -16,6 +17,7 @@ from jinja2.exceptions import TemplateNotFound
 from jinja2.loaders import FileSystemLoader
 from jinja2.runtime import DebugUndefined, StrictUndefined, Undefined
 from jinja2.utils import missing
+from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 from rich.console import Console
 from rich.measure import Measurement
@@ -38,6 +40,7 @@ from template_files import (
     print,
     read_config,
     remove_file,
+    split_documents,
     template_file,
     update_config,
     validate_dir,
@@ -54,6 +57,7 @@ if TYPE_CHECKING:
 ON_LINUX: Final = sys.platform == "linux"
 DATA: Final = Path(__file__).parent / "data"
 CONFIGS: Final = DATA / "configs"
+SCHEMA: Final = Path(__file__).parent / "config.schema.json"
 EXPECTED: Final = DATA / "expected"
 TEMPLATES: Final = DATA / "templates"
 UPSTREAM: Final = DATA / "upstream"
@@ -369,7 +373,203 @@ def test_parse_args(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
 )
 def test_read_config(path: Path, raises: bool) -> None:
     with pytest.raises(ValidationError) if raises else nullcontext():
-        assert read_config(path)
+        assert isinstance(read_config(path), list)
+
+
+def test_read_config_documents() -> None:
+    """Each YAML document is returned in order, without merging."""
+    documents = read_config(CONFIGS / "valid/documents.yml")
+    assert [doc.to_dict() for doc in documents] == [
+        {"org/one": [{"src": "path/to/file", "dst": "path/to/file"}]},
+        {
+            "org/two": [
+                {
+                    "src": "path/to/other",
+                    "dst": "path/to/other",
+                    "with": {"variable": "value"},
+                }
+            ]
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "content,documents",
+    [
+        pytest.param(
+            "a/b:\n  - x\n---\nc/d:\n  - y\n",
+            [{"a/b": ["x"]}, {"c/d": ["y"]}],
+            id="two-documents",
+        ),
+        # empty documents and redundant separators are dropped
+        pytest.param(
+            "a/b:\n  - x\n---\n---\nc/d:\n  - y\n",
+            [{"a/b": ["x"]}, {"c/d": ["y"]}],
+            id="empty-between",
+        ),
+        pytest.param(
+            "---\na/b:\n  - x\n",
+            [{"a/b": ["x"]}],
+            id="leading-separator",
+        ),
+        pytest.param(
+            "a/b:\n  - x\n---\n",
+            [{"a/b": ["x"]}],
+            id="trailing-separator",
+        ),
+    ],
+    ids=ids,
+)
+def test_read_config_corner_cases(tmp_path: Path, content: str, documents: list):
+    """Handle empty documents and stray separators."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(content)
+    assert [doc.to_dict() for doc in read_config(config_path)] == documents
+
+
+@pytest.mark.parametrize(
+    "content,documents",
+    [
+        pytest.param("", None, id="empty"),
+        pytest.param("# only a comment\n", [[]], id="comment-only"),
+        pytest.param("---\n", [[]], id="separator-only"),
+        pytest.param("---\n---\n", [[]], id="two-separators"),
+    ],
+)
+def test_read_config_empty_documents(
+    tmp_path: Path, content: str, documents: list | None
+) -> None:
+    """Comment-only and separator-only chunks are empty documents; blank is not."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(content)
+    if documents is None:
+        with pytest.raises(ValidationError):
+            read_config(config_path)
+    else:
+        assert [doc.to_dict() for doc in read_config(config_path)] == documents
+
+
+def test_read_config_header_comment(tmp_path: Path) -> None:
+    """A comment before the first separator is kept, not treated as an empty config."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text("# header comment\n---\na/b:\n  - x\n")
+    documents = read_config(config_path)
+    # the header chunk is preserved so rewrites keep the comment
+    assert [doc.to_dict() for doc in documents] == [[], {"a/b": ["x"]}]
+
+
+def test_read_config_rejects_sequence(tmp_path: Path) -> None:
+    """A document that is a non-empty list is rejected, not silently ignored."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text("- a\n- b\n")
+    with pytest.raises(ValidationError):
+        read_config(config_path)
+
+
+def test_split_documents() -> None:
+    """Documents are split on separator lines, keeping their separators."""
+    assert split_documents(b"a/b:\n---\nc/d:\n") == [
+        b"a/b:\n",
+        b"---\nc/d:\n",
+    ]
+    assert split_documents(b"a/b:\n...\nc/d:\n") == [
+        b"a/b:\n",
+        b"---\nc/d:\n",
+    ]
+    assert split_documents(b"a/b:\n") == [b"a/b:\n"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(b"a/b:\n  - x\n---\nc/d:\n  - y\n", id="lf"),
+        pytest.param(
+            b"a/b:\n  - x\r\n--- # second\r\nc/d:\n  - y\r\n",
+            id="crlf-separator-comment",
+        ),
+    ],
+)
+def test_split_documents_round_trip(raw: bytes) -> None:
+    """Splitting and re-joining multi-document content is lossless."""
+    parts = split_documents(raw)
+    assert b"".join(parts) == raw
+    docs = [yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP) for part in parts]
+    assert [doc.to_dict() for doc in docs] == [{"a/b": ["x"]}, {"c/d": ["y"]}]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"a/b:\n  - x\r\n---\r\nc/d:\n  - y\r\n", id="crlf"),
+        pytest.param(
+            b"a/b:\n  - x\n--- # second\nc/d:\n  - y\n", id="separator-comment"
+        ),
+        pytest.param(
+            b"a/b:\n  - x\n--- \nc/d:\n  - y\n", id="separator-trailing-space"
+        ),
+        pytest.param(b"a/b:\n  - x\n...\nc/d:\n  - y\n", id="end-marker"),
+    ],
+)
+def test_read_config_document_boundaries(tmp_path: Path, content: bytes) -> None:
+    """Separators with CRLF, comments, whitespace, or `...` split documents."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_bytes(content)
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
+        {"a/b": ["x"]},
+        {"c/d": ["y"]},
+    ]
+
+
+def test_config_schema_rejects_unknown_entry_key(tmp_path: Path) -> None:
+    """Unknown entry keys are typos, not extensions."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text("org/repo:\n  - src: x\n    dts: y\n")
+    with pytest.raises(ValidationError):
+        read_config(config_path)
+
+
+def test_config_schema_configs() -> None:
+    """The generic schema accepts the fixtures whose failures happen at sync time."""
+    validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
+
+    for directory in ("valid", "inconsistent"):
+        for path in (CONFIGS / directory).iterdir():
+            documents = read_config(path)
+            assert documents, path
+            for document in documents:
+                assert validator.is_valid(document.to_dict()), path
+
+    # all `invalid` fixtures fail the generic schema
+    for path in (CONFIGS / "invalid").iterdir():
+        with pytest.raises(ValidationError):
+            read_config(path)
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    [
+        "conda/conda-build",
+        "conda/conda",
+        "conda/staged-recipes",
+        ".github/template-files",
+    ],
+    ids=["dash", "plain", "plain-dash", "local"],
+)
+def test_config_schema_upstream_names(upstream: str) -> None:
+    """Upstream names may contain dashes and dots (e.g. `conda/conda-build`)."""
+    validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
+    assert validator.is_valid({upstream: ["path/to/file"]})
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    ["conda", "owner/repo/extra", "spaces here/repo"],
+    ids=["no-slash", "too-many-slashes", "spaces"],
+)
+def test_config_schema_invalid_upstream_names(upstream: str) -> None:
+    """Reject names that are neither `owner/repo` nor a local directory."""
+    validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
+    assert not validator.is_valid({upstream: ["path/to/file"]})
 
 
 @pytest.mark.parametrize(
@@ -637,6 +837,66 @@ def test_template_file_fetch_error(
     assert "Failed to fetch" in stderr
 
 
+def test_update_config_format(tmp_path: Path) -> None:
+    """Rewriting keeps one `---` line between documents and a final newline."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        "# header\n"
+        ".one:\n"
+        "  - src: keep\n"
+        "    dst: a\n"
+        "  - src: gone\n"
+        "    dst: b\n"
+        "---\n"
+        ".two:\n"
+        "  - src: keep\n"
+        "    dst: c\n"
+    )
+
+    documents = read_config(config_path)
+    # drop the second entry of the first document
+    assert update_config(config_path, documents, [(0, ".one", 1)]) == 0
+    assert config_path.read_text() == (
+        "# header\n"
+        ".one:\n"
+        "  - src: keep\n"
+        "    dst: a\n"
+        "---\n"
+        ".two:\n"
+        "  - src: keep\n"
+        "    dst: c\n"
+    )
+
+
+def test_update_config_preserves_separator(tmp_path: Path) -> None:
+    """Rewriting keeps a separator comment and does not invent a blank line."""
+    config_path = tmp_path / "config.yml"
+    config_path.write_bytes(
+        b".one:\n"
+        b"  - src: keep\n"
+        b"    dst: a\n"
+        b"  - src: gone\n"
+        b"    dst: b\n"
+        b"--- # second\n"
+        b".two:\n"
+        b"  - src: keep\n"
+        b"    dst: c\n"
+    )
+
+    documents = read_config(config_path)
+    # drop the second entry of the first document
+    assert update_config(config_path, documents, [(0, ".one", 1)]) == 0
+    assert config_path.read_bytes() == (
+        b".one:\n"
+        b"  - src: keep\n"
+        b"    dst: a\n"
+        b"--- # second\n"
+        b".two:\n"
+        b"  - src: keep\n"
+        b"    dst: c\n"
+    )
+
+
 def test_update_config_anchor(tmp_path: Path, capsys: CaptureFixture) -> None:
     config_path = tmp_path / "config.yml"
     original = (
@@ -652,7 +912,8 @@ def test_update_config_anchor(tmp_path: Path, capsys: CaptureFixture) -> None:
     config_path.write_text(original)
 
     # dropping an anchor that is still referenced must not corrupt the config
-    assert update_config(config_path, [(".upstream", 0)]) == 1
+    documents = read_config(config_path)
+    assert update_config(config_path, documents, [(0, ".upstream", 0)]) == 1
     assert config_path.read_text() == original
     _, stderr = capsys.readouterr()
     assert "anchor" in stderr
@@ -663,10 +924,10 @@ def test_update_config_invalid_yaml(tmp_path: Path, capsys: CaptureFixture) -> N
     original = "a: [unclosed\n"
     config_path.write_text(original)
 
-    assert update_config(config_path, [("a", 0)]) == 1
+    # parsing now happens once in `read_config`
+    with pytest.raises(yamlrocks.YAMLRocksError):
+        read_config(config_path)
     assert config_path.read_text() == original
-    _, stderr = capsys.readouterr()
-    assert "Failed to parse" in stderr
 
 
 def test_iterate_config(
@@ -715,9 +976,9 @@ def test_iterate_config(
     ]
 
     # obsolete entries are gone, everything else (including comments) is kept
-    assert read_config(config_path) == {
-        ".upstream": [{"src": "keep", "dst": "keep.txt"}]
-    }
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
+        {".upstream": [{"src": "keep", "dst": "keep.txt"}]}
+    ]
     config_text = config_path.read_text()
     assert config_text.startswith("# leading comment\n")
     assert "keep this entry" in config_text
@@ -728,6 +989,89 @@ def test_iterate_config(
     assert "already removed" in stdout
     assert "Removed obsolete entries" in stdout
     assert not stderr
+
+
+def test_iterate_config_multiple_documents(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "one").write_text("one")
+    (upstream / "two").write_text("two")
+
+    # sections are separate documents, applied sequentially
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        "# yaml-language-server: $schema=one.json\n"
+        ".upstream:\n"
+        "  - src: one\n"
+        "    dst: one.txt\n"
+        "---\n"
+        "# yaml-language-server: $schema=two.json\n"
+        ".upstream:\n"
+        "  - src: two\n"
+        "    dst: two.txt\n"
+        "  # source was retired upstream, dropped from its own document\n"
+        "  - src: missing\n"
+        "    dst: retired.txt\n"
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+    assert (tmp_path / "one.txt").read_text() == "one"
+    assert (tmp_path / "two.txt").read_text() == "two"
+    assert removals == [(Path("retired.txt"), "missing")]
+
+    # each document keeps its own comment block and separator
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
+        {".upstream": [{"src": "one", "dst": "one.txt"}]},
+        {".upstream": [{"src": "two", "dst": "two.txt"}]},
+    ]
+    config_text = config_path.read_text()
+    assert "---" in config_text
+    assert "one.json" in config_text
+    assert "two.json" in config_text
+
+    stdout, stderr = capsys.readouterr()
+    assert "Upstream `.upstream` is used more than once" in stdout
+    assert not stderr
+
+
+def test_iterate_config_duplicate_destination(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "one").write_text("one")
+    (other := tmp_path / ".other").mkdir()
+    (other / "two").write_text("two")
+
+    # two upstreams target the same destination, the later one wins
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        ".upstream:\n"
+        "  - src: one\n"
+        "    dst: shared.txt\n"
+        ".other:\n"
+        "  - src: two\n"
+        "    dst: shared.txt\n"
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, _ = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+    assert (tmp_path / "shared.txt").read_text() == "two"
+    stdout, _ = capsys.readouterr()
+    assert "Destination `shared.txt` is used more than once" in stdout
 
 
 def test_iterate_config_fetch_error(

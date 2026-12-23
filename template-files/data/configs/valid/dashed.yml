@@ -1,0 +1,4 @@
+conda/conda-build:
+  - CODE_OF_CONDUCT.md
+  - src: .github/workflows/upload.yml
+    dst: .github/workflows/upload.yml
