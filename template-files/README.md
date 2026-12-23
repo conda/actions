@@ -88,9 +88,9 @@ Each upstream hosts the schema for the section it serves; sections without their
 schema use the generic one from `conda/actions`. Detailed schemas serve editors and
 other tooling; the action itself only validates the generic format.
 
-Documents are applied sequentially, top to bottom, so a later section can override an
-earlier one. Using an upstream more than once, or syncing the same `dst` from more than
-one entry, prints a warning; the last one wins.
+Documents are applied in order from top to bottom. Using an upstream more than once
+prints a warning, but all of its sections still apply. Writing the same `dst` from more
+than one entry also prints a warning, and the last entry wins.
 
 ## Template Filters
 
