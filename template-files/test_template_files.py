@@ -24,6 +24,7 @@ from rich.measure import Measurement
 from rich.text import Text
 
 from template_files import (
+    DOCUMENT_SEPARATOR,
     ActionError,
     AuditContext,
     AuditEnvironment,
@@ -40,6 +41,7 @@ from template_files import (
     print,
     read_config,
     remove_file,
+    split_documents,
     template_file,
     update_config,
     validate_dir,
@@ -446,6 +448,21 @@ def test_read_config_header_comment(tmp_path: Path) -> None:
     documents = read_config(config_path)
     # the header chunk is preserved so rewrites keep the comment
     assert [doc.to_dict() for doc in documents] == [[], {"a/b": ["x"]}]
+
+
+def test_split_documents() -> None:
+    """Documents are split on the separator, keeping their separators."""
+    assert split_documents(b"a/b:\n---\nc/d:\n") == [b"a/b:", b"c/d:\n"]
+    assert split_documents(b"a/b:\n") == [b"a/b:\n"]
+
+
+def test_split_documents_round_trip() -> None:
+    """Splitting and re-joining multi-document content is lossless."""
+    raw = b"a/b:\n  - x\n---\nc/d:\n  - y\n"
+    parts = split_documents(raw)
+    assert DOCUMENT_SEPARATOR.join(parts) == raw
+    docs = [yamlrocks.loads(part, option=yamlrocks.OPT_ROUND_TRIP) for part in parts]
+    assert [doc.to_dict() for doc in docs] == [{"a/b": ["x"]}, {"c/d": ["y"]}]
 
 
 def test_config_schema_configs() -> None:
