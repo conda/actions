@@ -63,7 +63,8 @@
             "type": ["string", "number", "boolean", "object", "array", "null"]
           }
         }
-      }
+      },
+      "additionalProperties": false
     }
   }
 }
