@@ -1,0 +1,5 @@
+conda/infrastructure:
+  - .github/workflows/cla.yml
+  - feature: on_demand_release
+    with:
+      placeholder: MAJOR.MINOR.PATCH

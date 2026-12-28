@@ -52,6 +52,10 @@
           "description": "Path of the destination file, relative to the repository root. Defaults to `src`.",
           "type": "string"
         },
+        "feature": {
+          "description": "Expand a named feature choice from this upstream's `templates/features.yml`.",
+          "type": "string"
+        },
         "remove": {
           "description": "Delete `dst` instead of syncing it.",
           "type": "boolean"

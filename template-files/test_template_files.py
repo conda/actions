@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 import yamlrocks
-from github import GithubException
+from github import GithubException, UnknownObjectException
 from jinja2.environment import Environment
 from jinja2.exceptions import TemplateNotFound
 from jinja2.loaders import FileSystemLoader
@@ -31,6 +31,8 @@ from template_files import (
     LocalRepository,
     TemplateState,
     dump_summary,
+    expand_feature,
+    fetch_mapping,
     get_output_text,
     get_summary_text,
     iterate_config,
@@ -39,12 +41,14 @@ from template_files import (
     perror,
     print,
     read_config,
+    read_lock,
     remove_file,
     split_documents,
     template_file,
     update_config,
     validate_dir,
     validate_file,
+    write_lock,
 )
 
 if TYPE_CHECKING:
@@ -591,8 +595,82 @@ def test_parse_config(path: Path | None, config: dict | None, raises: bool) -> N
 
     for repo, files in config.items():
         for file in files:
+            # feature entries are expanded against the mapping, not parsed
+            if isinstance(file, dict) and "feature" in file:
+                continue
             with pytest.raises(ActionError) if raises else nullcontext():
                 assert parse_config(file)
+
+
+def test_fetch_mapping(tmp_path: Path) -> None:
+    repo = LocalRepository(tmp_path)
+    assert fetch_mapping(repo) == {}
+    (tmp_path / "templates").mkdir()
+    (tmp_path / "templates" / "features.yml").write_text(
+        "on_demand_release:\n"
+        "  - src: templates/releases/RELEASE.md\n"
+        "    dst: RELEASE.md\n"
+    )
+    assert fetch_mapping(repo) == {
+        "on_demand_release": [
+            {"src": "templates/releases/RELEASE.md", "dst": "RELEASE.md"}
+        ]
+    }
+    (tmp_path / "templates" / "features.yml").write_text(
+        "cadence_release: not-a-list\n"
+    )
+    with pytest.raises(ValueError):
+        fetch_mapping(repo)
+    (tmp_path / "templates" / "features.yml").write_text("- a\n")
+    with pytest.raises(ValueError):
+        fetch_mapping(repo)
+
+
+def test_iterate_config_malformed_mapping(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    write_mapping(upstream, "- not a mapping\n")
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(".upstream:\n  - feature: on_demand_release\n")
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors >= 1
+    assert removals == []
+    _, stderr = capsys.readouterr()
+    assert ".upstream" in stderr
+
+
+def test_expand_feature() -> None:
+    mapping = {
+        "on_demand_release": [
+            {"src": "x"},
+            {"src": "y", "with": {"on_demand": True}},
+        ]
+    }
+    assert (
+        expand_feature({"feature": "on_demand_release"}, mapping)
+        == mapping["on_demand_release"]
+    )
+    assert expand_feature(
+        {"feature": "on_demand_release", "with": {"v": 1}}, mapping
+    ) == [
+        {"src": "x", "with": {"v": 1}},
+        {"src": "y", "with": {"on_demand": True, "v": 1}},
+    ]
+    for item in (
+        {"feature": "weekly"},
+        {"feature": 1},
+        {"frobnicate": "on_demand_release"},
+    ):
+        with pytest.raises(ActionError):
+            expand_feature(item, mapping)
 
 
 def test_remove_file(tmp_path: Path, capsys: CaptureFixture) -> None:
@@ -961,7 +1039,7 @@ def test_iterate_config(
 
     environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
     current = LocalRepository(tmp_path)
-    errors, removals = iterate_config(
+    errors, removals, _rendered = iterate_config(
         config_path, read_config(config_path), None, environment, current
     )
     assert errors == 0
@@ -970,9 +1048,9 @@ def test_iterate_config(
     assert (tmp_path / "keep.txt").read_text() == "keep"
     assert not (tmp_path / "gone").exists()
     assert removals == [
-        (Path("gone"), "missing"),
-        (Path("absent.txt"), None),
-        (Path("absent2.txt"), None),
+        ("", Path("gone"), "missing"),
+        ("", Path("absent.txt"), None),
+        ("", Path("absent2.txt"), None),
     ]
 
     # obsolete entries are gone, everything else (including comments) is kept
@@ -1019,13 +1097,13 @@ def test_iterate_config_multiple_documents(
 
     environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
     current = LocalRepository(tmp_path)
-    errors, removals = iterate_config(
+    errors, removals, _rendered = iterate_config(
         config_path, read_config(config_path), None, environment, current
     )
     assert errors == 0
     assert (tmp_path / "one.txt").read_text() == "one"
     assert (tmp_path / "two.txt").read_text() == "two"
-    assert removals == [(Path("retired.txt"), "missing")]
+    assert removals == [("", Path("retired.txt"), "missing")]
 
     # each document keeps its own comment block and separator
     assert [doc.to_dict() for doc in read_config(config_path)] == [
@@ -1065,7 +1143,7 @@ def test_iterate_config_duplicate_destination(
 
     environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
     current = LocalRepository(tmp_path)
-    errors, _ = iterate_config(
+    errors, _, _ = iterate_config(
         config_path, read_config(config_path), None, environment, current
     )
     assert errors == 0
@@ -1084,14 +1162,18 @@ def test_iterate_config_fetch_error(
     config_path = tmp_path / "config.yml"
     config_path.write_text(".upstream:\n  - src: keep\n    dst: kept\n")
 
+    original = LocalRepository.get_contents
+
     def fail(self: LocalRepository, src: str) -> None:
-        raise GithubException(500, "boom")
+        if src != "templates/features.yml":
+            raise GithubException(500, "boom")
+        return original(self, src)
 
     # other fetch failures are errors and leave dst and the config untouched
     monkeypatch.setattr(LocalRepository, "get_contents", fail)
     environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
     current = LocalRepository(tmp_path)
-    errors, removals = iterate_config(
+    errors, removals, _rendered = iterate_config(
         config_path, read_config(config_path), None, environment, current
     )
     assert errors == 1
@@ -1102,16 +1184,584 @@ def test_iterate_config_fetch_error(
     assert "Failed to fetch" in stderr
 
 
+def write_mapping(repo: Path, text: str) -> None:
+    (repo / "templates").mkdir(exist_ok=True)
+    (repo / "templates" / "features.yml").write_text(text)
+
+
+def test_iterate_config_feature(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "templates").mkdir()
+    (upstream / "templates" / "x").write_text("rendered-x")
+    (upstream / "templates" / "y").write_text("rendered-y")
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(
+        ".upstream:\n  - feature: on_demand_release\n    with:\n      v: 1\n"
+    )
+    write_mapping(
+        upstream,
+        "on_demand_release:\n"
+        "  - src: templates/x\n"
+        "    dst: out-x\n"
+        "    with:\n"
+        "      on_demand: true\n"
+        "  - src: templates/y\n"
+        "    dst: out-y\n"
+        "    with:\n"
+        "      on_demand: true\n",
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, rendered = iterate_config(
+        config_path,
+        read_config(config_path),
+        None,
+        environment,
+        current,
+    )
+    assert errors == 0
+    assert removals == []
+
+    # the feature expands to each mapping entry, whose src is upstream-root-relative
+    assert (tmp_path / "out-x").read_text() == "rendered-x"
+    assert (tmp_path / "out-y").read_text() == "rendered-y"
+    assert config_path.read_text().count("feature: on_demand_release") == 1
+
+    # the summary names the toggle and every file it produced
+    assert rendered == [
+        ("on_demand_release", "out-x", {"on_demand": True, "v": 1}),
+        ("on_demand_release", "out-y", {"on_demand": True, "v": 1}),
+    ]
+    assert read_lock(tmp_path / "lock.yml") == {
+        "out-x": {
+            "upstream": ".upstream",
+            "src": "templates/x",
+            "feature": "on_demand_release",
+        },
+        "out-y": {
+            "upstream": ".upstream",
+            "src": "templates/y",
+            "feature": "on_demand_release",
+        },
+    }
+
+
+@pytest.mark.parametrize("dst", ["RELEASE.md", ".github/workflows/prepare-release.yml"])
+def test_iterate_feature_paths(
+    tmp_path: Path,
+    capsys: CaptureFixture,
+    monkeypatch: MonkeyPatch,
+    dst: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    # src is upstream-root-relative and dst is repo-root-relative in v2: the
+    # mapping's `src` is read as-is, with no join onto the mapping's directory
+    (upstream := tmp_path / ".upstream").mkdir()
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text(".upstream:\n  - feature: on_demand_release\n")
+    (upstream / "templates" / "releases").mkdir(parents=True)
+    (upstream / "templates" / "releases" / "RELEASE.md").write_text("release doc")
+    write_mapping(
+        upstream,
+        f"on_demand_release:\n  - src: templates/releases/RELEASE.md\n    dst: {dst}\n",
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path,
+        read_config(config_path),
+        None,
+        environment,
+        current,
+    )
+    assert errors == 0
+    assert removals == []
+
+    assert (tmp_path / dst).read_text() == "release doc"
+    # written to the repo-root dst, never nested beside the mapping or source
+    assert not (upstream / dst).exists()
+    assert not (upstream / "templates" / dst).exists()
+    assert not (tmp_path / "templates" / dst).exists()
+
+
+def test_iterate_feature_partial_removal(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "templates").mkdir()
+    (upstream / "templates" / "keep.md").write_text("release doc")
+
+    # header comment survives; the mapping lives in the upstream
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text("# header\n.upstream:\n  - feature: on_demand_release\n")
+    write_mapping(
+        upstream,
+        "on_demand_release:\n"
+        "  - src: templates/keep.md\n"
+        "    dst: RELEASE.md\n"
+        "  - src: templates/gone.md\n"
+        "    dst: EXTRAS.md\n",
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, rendered = iterate_config(
+        config_path,
+        read_config(config_path),
+        None,
+        environment,
+        current,
+    )
+    assert errors == 0
+
+    # the surviving entry is written; the missing one is only reported as removed
+    assert (tmp_path / "RELEASE.md").read_text() == "release doc"
+    assert not (tmp_path / "EXTRAS.md").exists()
+    assert removals == [("on_demand_release", Path("EXTRAS.md"), "templates/gone.md")]
+    assert rendered == [("on_demand_release", "RELEASE.md", {})]
+
+    # a partial removal leaves the feature in the config (and its header)
+    assert "feature: on_demand_release" in config_path.read_text()
+    assert config_path.read_text().startswith("# header\n")
+
+    # the lock drops the file that is no longer produced
+    assert read_lock(tmp_path / "lock.yml") == {
+        "RELEASE.md": {
+            "upstream": ".upstream",
+            "src": "templates/keep.md",
+            "feature": "on_demand_release",
+        }
+    }
+
+
+def test_iterate_feature_full_removal(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "templates").mkdir()
+    (upstream / "templates" / "keep").write_text("keep")
+
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text(
+        "# header\n"
+        ".upstream:\n"
+        "  - feature: on_demand_release\n"
+        "  - src: templates/keep\n"
+        "    dst: keep.txt\n"
+    )
+    write_mapping(
+        upstream,
+        "on_demand_release:\n"
+        "  - src: templates/gone-a.md\n"
+        "    dst: RELEASE.md\n"
+        "  - src: templates/gone-b.md\n"
+        "    dst: EXTRAS.md\n",
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, rendered = iterate_config(
+        config_path,
+        read_config(config_path),
+        None,
+        environment,
+        current,
+    )
+    assert errors == 0
+    assert rendered == []
+
+    # every feature file is missing, so nothing is produced
+    assert not (tmp_path / "RELEASE.md").exists()
+    assert not (tmp_path / "EXTRAS.md").exists()
+    assert (tmp_path / "keep.txt").read_text() == "keep"
+
+    # a full removal drops the feature block but keeps the ordinary entry
+    assert [doc.to_dict() for doc in read_config(config_path)] == [
+        {".upstream": [{"src": "templates/keep", "dst": "keep.txt"}]}
+    ]
+    assert config_path.read_text().startswith("# header\n")
+
+    # each removed feature file names its toggle, with repo-root-relative dst
+    assert removals == [
+        ("on_demand_release", Path("RELEASE.md"), "templates/gone-a.md"),
+        ("on_demand_release", Path("EXTRAS.md"), "templates/gone-b.md"),
+    ]
+
+    # the lock keeps only the still-produced literal file
+    assert read_lock(tmp_path / "lock.yml") == {
+        "keep.txt": {"upstream": ".upstream", "src": "templates/keep"}
+    }
+
+
+def test_iterate_feature_error_keeps_block(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "templates").mkdir()
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text("# header\n.upstream:\n  - feature: on_demand_release\n")
+    write_mapping(
+        upstream,
+        "on_demand_release:\n"
+        "  - src: templates/gone.md\n"
+        "    dst: RELEASE.md\n"
+        "  - only: nonsense\n",
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path,
+        read_config(config_path),
+        None,
+        environment,
+        current,
+    )
+
+    # one entry errors while the other is obsolete
+    assert errors == 1
+    assert removals == [("on_demand_release", Path("RELEASE.md"), "templates/gone.md")]
+
+    # an erroring entry must not make a partial block look fully obsolete
+    assert "feature: on_demand_release" in config_path.read_text()
+
+    # nothing is owned, so the lock is empty
+    assert read_lock(tmp_path / "lock.yml") == {}
+
+
+def test_summary_lists_feature_files(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "templates").mkdir()
+    (upstream / "templates" / "doc.md").write_text("release {{ placeholder }}")
+
+    config_path = tmp_path / "config.yml"
+    config_path.write_text(".upstream:\n  - feature: on_demand_release\n")
+    write_mapping(
+        upstream,
+        "on_demand_release:\n"
+        "  - src: templates/doc.md\n"
+        "    dst: RELEASE.md\n"
+        "    with:\n"
+        "      placeholder: X.Y.Z\n",
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, rendered = iterate_config(
+        config_path,
+        read_config(config_path),
+        None,
+        environment,
+        current,
+    )
+    assert errors == 0
+    assert removals == []
+    assert (tmp_path / "RELEASE.md").read_text() == "release X.Y.Z"
+
+    summary = get_summary_text("<audit>", removals, rendered)
+    assert "on_demand_release" in summary
+    assert "RELEASE.md" in summary
+    assert "placeholder=X.Y.Z" in summary
+
+
+def test_lock_roundtrip(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "lock.yml"
+    assert read_lock(path) == {}
+
+    plan = {
+        "REVER.xsh": {
+            "upstream": "conda/infrastructure",
+            "src": "templates/releases/rever.xsh",
+        },
+        "docs/RELEASE.md": {
+            "upstream": "conda/infrastructure",
+            "src": "templates/releases/RELEASE.md",
+            "feature": "on_demand_release",
+        },
+    }
+    write_lock(path, plan)
+    assert path.read_text().startswith("# generated by ")
+    assert read_lock(path) == plan
+
+    # deterministic: same content regardless of insertion order
+    write_lock(path, {"a": {"upstream": "u", "src": "s"}, **plan})
+    first = path.read_text()
+    write_lock(path, {**plan, "a": {"upstream": "u", "src": "s"}})
+    assert path.read_text() == first
+
+
+def test_read_lock_bad(tmp_path: Path, capsys: CaptureFixture) -> None:
+    path = tmp_path / "lock.yml"
+    path.write_text("- not a mapping\n")
+    assert read_lock(path) == {}
+    _, stderr = capsys.readouterr()
+    assert "lock" in stderr
+
+    path.write_text("a: [unclosed\n")
+    assert read_lock(path) == {}
+    _, stderr = capsys.readouterr()
+    assert "lock" in stderr
+
+
+def test_iterate_feature_remove_rejected(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "templates").mkdir()
+    (upstream / "templates" / "doc.md").write_text("release doc")
+    (tmp_path / "RELEASE.md").write_text("keep me")
+
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text(
+        ".upstream:\n  - feature: on_demand_release\n    remove: true\n"
+    )
+    write_mapping(
+        upstream,
+        "on_demand_release:\n"
+        "  - src: templates/doc.md\n"
+        "    dst: RELEASE.md\n"
+        "  - dst: RELEASE.md\n"
+        "    remove: true\n",
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors >= 1
+    assert removals == []
+    assert (tmp_path / "RELEASE.md").read_text() == "keep me"
+    _, stderr = capsys.readouterr()
+    assert "`remove` is not allowed" in stderr
+
+
+def test_iterate_feature_vanished_choice_removes_files(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    # the upstream lost `templates/features.yml` entirely
+    (tmp_path / ".upstream").mkdir()
+
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text("# header\n.upstream:\n  - feature: on_demand_release\n")
+    write_lock(
+        tmp_path / "lock.yml",
+        {
+            "RELEASE.md": {
+                "upstream": ".upstream",
+                "src": "templates/releases/RELEASE.md",
+                "feature": "on_demand_release",
+            },
+            ".github/workflows/prepare-release.yml": {
+                "upstream": ".upstream",
+                "src": "templates/workflows/prepare-release.yml",
+                "feature": "on_demand_release",
+            },
+        },
+    )
+    (tmp_path / "RELEASE.md").write_text("release")
+    workflow = tmp_path / ".github" / "workflows" / "prepare-release.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("workflow")
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+    assert sorted(removals) == [
+        (
+            "on_demand_release",
+            Path(".github/workflows/prepare-release.yml"),
+            "templates/workflows/prepare-release.yml",
+        ),
+        ("on_demand_release", Path("RELEASE.md"), "templates/releases/RELEASE.md"),
+    ]
+
+    assert not (tmp_path / "RELEASE.md").exists()
+    assert not workflow.exists()
+
+    # the vanished choice is dropped from the config, its files from the lock
+    assert all(not doc.to_dict() for doc in read_config(config_path))
+    assert config_path.read_text().startswith("# header\n")
+    assert read_lock(tmp_path / "lock.yml") == {}
+    _, stderr = capsys.readouterr()
+    assert not stderr
+
+
+def test_iterate_feature_seen_choice_writes_lock(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "templates").mkdir()
+    (upstream / "templates" / "doc.md").write_text("release doc")
+
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text(".upstream:\n  - feature: on_demand_release\n")
+    write_mapping(
+        upstream, "on_demand_release:\n  - src: templates/doc.md\n    dst: RELEASE.md\n"
+    )
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+    assert removals == []
+    assert (tmp_path / "RELEASE.md").read_text() == "release doc"
+    assert read_lock(tmp_path / "lock.yml") == {
+        "RELEASE.md": {
+            "upstream": ".upstream",
+            "src": "templates/doc.md",
+            "feature": "on_demand_release",
+        }
+    }
+
+
+def test_iterate_removes_literal_file_dropped_from_config(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (upstream := tmp_path / ".upstream").mkdir()
+    (upstream / "keep").write_text("keep")
+    (upstream / "gone").write_text("gone")
+
+    # the config no longer lists the literal entry for `gone.txt`
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text(".upstream:\n  - src: keep\n    dst: keep.txt\n")
+    write_lock(
+        tmp_path / "lock.yml",
+        {
+            "keep.txt": {"upstream": ".upstream", "src": "keep"},
+            "gone.txt": {"upstream": ".upstream", "src": "gone"},
+        },
+    )
+    (tmp_path / "gone.txt").write_text("gone")
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+    assert removals == [("", Path("gone.txt"), "gone")]
+    assert not (tmp_path / "gone.txt").exists()
+    assert read_lock(tmp_path / "lock.yml") == {
+        "keep.txt": {"upstream": ".upstream", "src": "keep"}
+    }
+
+
+def test_iterate_keeps_files_of_failed_upstream(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    # the only upstream is remote and cannot be fetched
+    def get_repo(name: str) -> None:
+        raise UnknownObjectException(404, f"{name} not found")
+
+    gh = Namespace(get_repo=get_repo)
+
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text("org/repo:\n  - src: keep\n    dst: keep.txt\n")
+    write_lock(
+        tmp_path / "lock.yml",
+        {
+            "keep.txt": {"upstream": "org/repo", "src": "keep"},
+            "owned.txt": {"upstream": "org/repo", "src": "owned"},
+        },
+    )
+    (tmp_path / "owned.txt").write_text("owned")
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path, read_config(config_path), gh, environment, current
+    )
+    assert errors >= 1
+    assert removals == []
+
+    # a failed upstream must not lose the files it previously owned
+    assert (tmp_path / "owned.txt").read_text() == "owned"
+    assert read_lock(tmp_path / "lock.yml") == {
+        "keep.txt": {"upstream": "org/repo", "src": "keep"},
+        "owned.txt": {"upstream": "org/repo", "src": "owned"},
+    }
+    _, stderr = capsys.readouterr()
+    assert "Failed to fetch" in stderr
+
+
+def test_iterate_removes_missing_literal_once(
+    tmp_path: Path, capsys: CaptureFixture, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    (tmp_path / ".upstream").mkdir()
+
+    # `gone` is in the old lock, still in the config, but its src is missing
+    config_path = (tmp_path / "config.yml").resolve()
+    config_path.write_text(".upstream:\n  - src: missing\n    dst: gone\n")
+    write_lock(
+        tmp_path / "lock.yml",
+        {"gone": {"upstream": ".upstream", "src": "missing"}},
+    )
+    (tmp_path / "gone").write_text("gone")
+
+    environment = AuditEnvironment(loader=FileSystemLoader(tmp_path))
+    current = LocalRepository(tmp_path)
+    errors, removals, _rendered = iterate_config(
+        config_path, read_config(config_path), None, environment, current
+    )
+    assert errors == 0
+
+    # the dst is reported exactly once, even though the lock diff covers it too
+    assert removals == [("", Path("gone"), "missing")]
+    assert not (tmp_path / "gone").exists()
+    assert read_lock(tmp_path / "lock.yml") == {}
+
+
 def test_get_summary_text() -> None:
     summary = get_summary_text(text := uuid4().hex, [])
     assert text in summary
     assert "### :mag: Templating Audit" in summary
     assert "Removed files" not in summary
 
-    summary = get_summary_text(text, [(Path("a.txt"), "missing.txt")])
+    summary = get_summary_text(text, [("", Path("a.txt"), "missing.txt")])
     assert "> :wastebasket: **Removed files**" in summary
     assert "> - `a.txt` (`missing.txt` not found)" in summary
     assert summary.index("> [!NOTE]") < summary.index(text)
+
+    # a feature removal names its toggle
+    summary = get_summary_text(
+        text, [("on_demand_release", Path("a.txt"), "missing.txt")]
+    )
+    assert "> - **on_demand_release** — `a.txt` (`missing.txt` not found)" in summary
 
 
 def test_get_output_text() -> None:
@@ -1125,7 +1775,7 @@ def test_get_output_text() -> None:
     assert text in output
 
     # removals are rendered before, and therefore outside, the details block
-    output = get_output_text(0, text, [(Path("a.txt"), None)])
+    output = get_output_text(0, text, [("", Path("a.txt"), None)])
     assert "> - `a.txt`\n" in output
     assert output.index("> [!NOTE]") < output.index("<details>")
 
@@ -1154,7 +1804,7 @@ def test_dump_summary(
 
     print(text := uuid4().hex, console=console)
     perror(error := uuid4().hex, console=console)
-    removals = [(Path("a.txt"), "missing.txt")]
+    removals = [("", Path("a.txt"), "missing.txt")]
     dump_summary(1, removals, console=console)
     stdout, stderr = capsys.readouterr()
     assert text in stdout
