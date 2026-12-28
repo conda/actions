@@ -194,7 +194,7 @@ jobs:
         id: templates-success
         uses: ./template-files  # zizmor: ignore[self-repository] '$/...' unsupported by actionlint; see https://github.com/rhysd/actionlint/issues/711
         with:
-          config: ./template-files/data/success.yml
+          config: ./template-files/data/success/config.yml
           stubs: ./template-files/data/templates
 
       - name: Template Error
@@ -202,13 +202,13 @@ jobs:
         continue-on-error: true
         uses: ./template-files  # zizmor: ignore[self-repository] '$/...' unsupported by actionlint; see https://github.com/rhysd/actionlint/issues/711
         with:
-          config: ./template-files/data/error.yml
+          config: ./template-files/data/error/config.yml
           stubs: ./template-files/data/templates
 
       - name: Verify file contents
         run: |
           diff --recursive .github_cache/template-files template-files/data/expected
-          diff template-files/data/success.yml template-files/data/success.expected.yml
+          diff template-files/data/success/config.yml template-files/data/success/config.expected.yml
 
       - name: Verify test outcomes
         env:
