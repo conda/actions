@@ -313,3 +313,6 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/node,python
+
+# generated fixture lockfiles
+template-files/data/*/lock.yml
